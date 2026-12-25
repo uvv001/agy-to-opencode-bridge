@@ -5,7 +5,7 @@
 | **Purpose** | Capture high-value bridge capabilities intentionally deferred until a real use case or upstream host capability exists — preventing speculative overengineering and artificial verification |
 | **Baseline Shipped** | `v0.1.4` (global plugin install, self-contained zero-dep `dist/`, concurrent local multi-repo & non-git daemon isolation) |
 | **Operator Guide** | [README.md](../README.md) & [plugins/opencode-offload/README.md](../plugins/opencode-offload/README.md) |
-| **Binding Constraint** | Every future item must preserve all five ToS red lines (`R1–R5`: no Antigravity credential forwarding, no AGY-as-backend / `agy` spawns, no undocumented local host probing, loopback-only default, explicit human-reviewed landing) and keep the plugin strictly standalone |
+| **Binding Constraint** | Every future item must preserve the core ToS & security invariants (no Antigravity credential forwarding, no AGY-as-backend / `agy` spawns, no undocumented local host probing, loopback-only default, explicit human-reviewed landing) and keep the plugin strictly standalone |
 
 ---
 
@@ -15,9 +15,9 @@
 - **Why deferred:** Powerful capability, but building it without an immediate real workload risks artificial verification and false-positive confidence. Promote to a formal stage spec only when a genuine multi-repo or remote-host workflow exists to validate against.
 - **Intent:**
   - Support tasks that coordinate changes or read-only audits across multiple git repositories while preserving strict per-workspace authorization boundaries (no accidental cross-repo leakage).
-  - Support delegating OpenCode worker sessions to an authorized remote OpenCode host over an authenticated, encrypted transport (e.g., SSH tunnel or mTLS/authenticated HTTPS) instead of assuming loopback `127.0.0.1:49374` exclusively.
+  - Support delegating OpenCode worker sessions to an authorized remote OpenCode host over an authenticated, encrypted transport (e.g., SSH tunnel or mTLS/authenticated HTTPS) instead of assuming loopback `service.json` exclusively.
 - **Hard invariants to preserve when implemented:**
-  - Never weaken `R1` (zero Antigravity credentials/tokens forwarded across local or remote hops) or `R2` (zero AGY-as-backend forwarding or `agy` spawns).
+  - Never forward Antigravity credentials/tokens across local or remote hops, and never run Antigravity as a backend or spawn `agy`.
   - Explicit user-configured remote endpoint allowlist; fail closed on untrusted certificates or unauthenticated hosts; keep local `bridge.sock` `0600` UDS-only (zero unauthenticated network listeners).
   - Real end-to-end validation against an actual multi-repo workspace or real remote host (no mocked-only sign-off).
 
@@ -33,17 +33,17 @@
     - **MCP Apps interactive panes:** Render live read-only/interactive HTML views inside the App for active offloaded tasks, `live-status.md` progress, diff inspection (`opencode_land` preview), and escalation approvals.
 - **Hard invariants to preserve when implemented:**
   - Strictly progressive enhancement: CLI (`agy`) remains a first-class, zero-App-dependency interface.
-  - Zero weakening of explicit landing (`opencode_land` default `dry_run: true`) or `R1–R5`.
+  - Zero weakening of explicit landing (`opencode_land` default `dry_run: true`) or any ToS/security invariant.
 
 ---
 
 ## 3. MCP Tasks Dual-Mode (`io.modelcontextprotocol/tasks`, SEP-2663)
 
 - **Priority:** `Low — Blocked on upstream agy client support`
-- **Why deferred:** `agy` (`v1.6.4`) does not yet implement the `io.modelcontextprotocol/tasks` client extension, and Antigravity's native `mcp_config.json` `"background": "always", "timeoutSeconds": -1` (Wake Rung `R1`) already provides reliable zero-polling 30–120+ minute execution today. Implementing server-side MCP Tasks before host support lands would ship untestable dead code.
-- **Trigger to promote:** Upstream `agy` adds `extensions["io.modelcontextprotocol/tasks"]` client support, or a need arises to connect a non-`agy` MCP Tasks–capable host without falling back to `opencode_poll` (`R4`).
+- **Why deferred:** `agy` does not yet implement the `io.modelcontextprotocol/tasks` client extension, and Antigravity's native `mcp_config.json` `"background": "always", "timeoutSeconds": -1` already provides reliable zero-polling 30–120+ minute execution today. Implementing server-side MCP Tasks before host support lands would ship untestable dead code.
+- **Trigger to promote:** Upstream `agy` adds `extensions["io.modelcontextprotocol/tasks"]` client support, or a need arises to connect a non-`agy` MCP Tasks–capable host without falling back to bounded `opencode_poll`.
 - **Intent:**
-  - Detect `_meta.extensions["io.modelcontextprotocol/tasks"]` per call and optionally serve standardized `CreateTaskResult` / `tasks/get` / `tasks/update` / `tasks/cancel` / `notifications/tasks` alongside the existing `R1` tool surface (dual-mode).
+  - Detect `_meta.extensions["io.modelcontextprotocol/tasks"]` per call and optionally serve standardized `CreateTaskResult` / `tasks/get` / `tasks/update` / `tasks/cancel` / `notifications/tasks` alongside the existing background-MCP tool surface (dual-mode).
 
 ---
 

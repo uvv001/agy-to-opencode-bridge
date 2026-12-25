@@ -33,7 +33,7 @@ Write contracts around **targets, reasons, and hard invariants** so the worker o
 
 1. Commit (or specify `base_ref` for) any files a `worktree` worker needs to see.
 2. Set `mode`, explicit `context_files`, `invariants`, budgets (`max_wall_seconds`, `max_idle_seconds`, `max_cost_usd`, `max_escalations`, `budgets.auto_fix_attempts`), and bridge-executed `verification.commands[].argv` for every `implement` and `fix` task.
-3. Dispatch via `opencode_run` (reactive `R1` background wakeup) or `opencode_start(..., detached: true)` for headless runs that outlive the current session.
+3. Dispatch via `opencode_run` (reactive background wakeup) or `opencode_start(..., detached: true)` for headless runs that outlive the current session.
 
 **Completion criterion:** Every dispatched task has an explicit verification gate (for `implement`/`fix`), least-privilege permissions, and a live `task_id` running without polling loops.
 

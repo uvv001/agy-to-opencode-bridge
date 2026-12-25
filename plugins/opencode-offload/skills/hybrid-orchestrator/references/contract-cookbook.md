@@ -8,7 +8,7 @@ Specify **targets, reasons, and hard invariants**; let the worker choose interna
 
 - **Target:** Observable behavior, files/interfaces to create or update, and tests to pass.
 - **Reason:** Why the change exists and which invariant or failure mode it closes.
-- **Invariants (`invariants[]`):** Non-negotiable constraints persisted in `task.contract` across OpenCode compaction (e.g., ToS R1–R5 red lines, fail-closed checks, untouched files).
+- **Invariants (`invariants[]`):** Non-negotiable constraints persisted in `task.contract` across OpenCode compaction (e.g., ToS boundaries — no credential forwarding, no `agy` spawns, loopback-only default, fail-closed checks, untouched files).
 
 ## Mode Templates
 
@@ -104,7 +104,7 @@ When OpenCode supports reverse-WS `client-mcp`, the daemon maintains one ref-cou
 
 ## Detached Dispatch & `live-status.md`
 
-- Use `opencode_start(..., detached: true)` when launching background work from headless `agy -p` runs or when you intentionally do not want an active `R1` waiter.
+- Use `opencode_start(..., detached: true)` when launching background work from headless `agy -p` runs or when you intentionally do not want an active reactive waiter.
 - `stop-gate.sh` skips plain-running detached tasks while still nudging escalated or completed-unlanded tasks.
 - The daemon atomically updates `.ai/opencode-offload/tasks/<id>/live-status.md` (`0600`, redacted) every 60 s and on state transitions; inspect at zero extra LLM cost via `opencode_read_artifact({ task_id, kind: "live_status" })`, or rebind later with `opencode_attach({ task_id })`.
 

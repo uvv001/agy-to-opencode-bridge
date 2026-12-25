@@ -1,3 +1,4 @@
+.ai/
 node_modules/
 plugins/opencode-offload/dist/
 plugins/opencode-offload/.dist-staging-*

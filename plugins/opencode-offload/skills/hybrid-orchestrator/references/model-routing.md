@@ -44,7 +44,7 @@ Route work by the **minimum remaining percentage** across active (`!bucket.disab
 
 ## 4. Per-Provider Failover (`429` vs `401`)
 
-The bridge tracks provider health passively without ever reading, copying, or supplying provider credentials (ToS R1). Handle the two error classes differently:
+The bridge tracks provider health passively without ever reading, copying, or supplying provider credentials. Handle the two error classes differently:
 
 | Error Class | Observed Signals | `provider_health` Status | Orchestrator Action |
 | --- | --- | --- | --- |

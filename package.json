@@ -1,8 +1,15 @@
 {
-  "name": "antigravity-opencode-bridge-compat",
+  "name": "agy-to-opencode-bridge",
   "version": "0.1.4",
+  "description": "Local MCP bridge and Antigravity plugin for safely offloading coding, research, review, and verification tasks to OpenCode v2.",
+  "license": "MIT",
   "private": true,
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/uvv001/agy-to-opencode-bridge.git"
+  },
+  "homepage": "https://github.com/uvv001/agy-to-opencode-bridge#readme",
   "engines": {
     "node": ">=24"
   },
@@ -10,6 +17,7 @@
     "typecheck": "tsc --noEmit",
     "build:plugin": "node scripts/build-plugin.mjs",
     "configure": "node scripts/configure.ts",
+    "test": "node --test tests/compat/opencode/m1-5-plugin-hygiene.test.mjs tests/compat/opencode/m3-1-http-transport.test.mjs tests/compat/opencode/m3-2-dist-upgrade.test.mjs && node tests/compat/opencode/m1-4-verify-gate-e2e.ts --unit-only && node tests/compat/opencode/m1-5-completeness-e2e.ts --unit-only && node tests/compat/opencode/m2-1-resilience-e2e.ts --unit-only && node tests/compat/opencode/m2-2-client-mcp-e2e.ts --unit-only && node tests/compat/opencode/m2-3-ask-models-e2e.ts --unit-only && node tests/compat/opencode/m3-3-multirepo-e2e.ts --unit-only",
     "compat:m3-2-dist": "node --test tests/compat/opencode/m3-2-dist-upgrade.test.mjs",
     "compat:m3-3-e2e": "node tests/compat/opencode/m3-3-multirepo-e2e.ts",
     "compat:p0-04": "node tests/compat/opencode/p0-04-permissions.ts",

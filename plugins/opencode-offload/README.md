@@ -19,8 +19,10 @@ state lives under `~/` (for example `~/.gemini/config/plugins/` and
 
 The plugin builds into a self-contained zero-`node_modules` directory
 (`plugins/opencode-offload/dist/`) requiring only **Node `>=24`** and a running
-loopback `opencode` v2 service (`127.0.0.1:49374`). No `sudo` is required and
-the plugin installs standalone without modifying any other user skills.
+loopback `opencode` v2 service (discovered automatically from
+`$XDG_STATE_HOME/opencode/service.json`, default
+`~/.local/state/opencode/service.json`). No `sudo` is required and the plugin
+installs standalone without modifying any other user skills.
 
 1. **Build and validate** from this repository:
    ```sh
@@ -130,7 +132,7 @@ redacted artifacts (1 MiB raw / 2 MiB post-JSON cap):
   re-entry). Degrades cleanly to `caps_degraded: ["client_mcp"]` if unavailable.
 - **Southbound conservative mode (`DriverCaps`):** Missing OpenCode
   experimental routes degrade only the affected southbound feature while
-  preserving northbound `R1` reactive wakeups.
+  preserving reactive background wakeups.
 
 ## Verification gate & `auto_fix_attempts`
 

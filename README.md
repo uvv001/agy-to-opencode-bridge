@@ -6,6 +6,9 @@ research, review, and verification tasks to a local **OpenCode v2** service
 (`v2.5.x–2.6.x`) over loopback HTTP/SSE — minimizing Google subscription quota
 burn while keeping Antigravity in control of planning, review, and landing.
 
+> **Pre-1.0 (`v0.1.x`) & platform scope:** This project is under active early
+> development and is currently tested on **Linux** (macOS/Windows are untested).
+>
 > **Direction & ToS boundary:** Antigravity drives OpenCode (never the reverse).
 > The bridge never forwards Antigravity credentials, never spawns `agy`, never
 > opens unauthenticated network listeners, and never auto-merges unreviewed
@@ -38,9 +41,13 @@ burn while keeping Antigravity in control of planning, review, and landing.
 ## Requirements
 
 - **Linux** (with optional `bwrap` / bubblewrap for sandboxed verification)
+- **Git** (required for `isolation: "worktree"` and `opencode_land`)
 - **Node.js `>=24`** (and `pnpm` for building/typechecking from source)
 - **Antigravity CLI (`agy`)**
-- **Local OpenCode v2 service** running on loopback (`127.0.0.1:49374`)
+- **Local OpenCode v2 service** running on loopback (discovered automatically
+  from `$XDG_STATE_HOME/opencode/service.json`, defaulting to
+  `~/.local/state/opencode/service.json`; no port configuration needed — non-loopback
+  URLs are rejected fail-closed)
 
 ## Quick Install, Configure & Upgrade
 
@@ -83,6 +90,20 @@ To upgrade an existing global install after pulling updates, re-run
 idle daemon automatically recycles on the next shim connection when the
 `build_fingerprint` changes; active tasks are never interrupted.
 
+### Uninstall & Local Paths
+
+To remove the globally installed plugin:
+
+```sh
+agy plugin uninstall opencode-offload
+```
+
+Local runtime & configuration files (outside your repositories):
+- User model config: `~/.config/opencode-offload/config.json` (or `$XDG_CONFIG_HOME/opencode-offload/config.json`)
+- Plugin install directory: `~/.gemini/config/plugins/opencode-offload`
+- Daemon runtime state (`bridge.sock`, `status.json`, `workspaces.json`): `~/.gemini/antigravity-cli/plugin_data/opencode-offload` (via `PLUGIN_DATA`) or `$XDG_STATE_HOME/opencode-offload` (`~/.local/state/opencode-offload`)
+- Per-workspace task artifacts: `<workspace>/.ai/opencode-offload/` (automatically excluded via `.git/info/exclude`)
+
 For full tool, resource, hook, skill, and multi-repo usage details, see
 [`plugins/opencode-offload/README.md`](plugins/opencode-offload/README.md).
 
@@ -109,14 +130,15 @@ pnpm run build:plugin
 # Validate plugin manifest, hooks, rules, skills, and MCP config
 agy plugin validate --strict plugins/opencode-offload
 
-# Run offline unit, transport, hygiene, and daemon-upgrade suites
-node --test \
-  tests/compat/opencode/m1-5-plugin-hygiene.test.mjs \
-  tests/compat/opencode/m3-1-http-transport.test.mjs \
-  tests/compat/opencode/m3-2-dist-upgrade.test.mjs
+# Run all offline unit, transport, hygiene, and daemon-upgrade suites
+pnpm test
 
 # Run live compatibility suites (requires running local OpenCode v2 service
 # and either OPENCODE_E2E_MODEL or a configured default_model)
 OPENCODE_E2E_MODEL=<provider>/<model> pnpm run compat:v01-e2e
 OPENCODE_E2E_MODEL=<provider>/<model> pnpm run compat:m3-3-e2e
 ```
+
+## License
+
+[MIT](LICENSE)

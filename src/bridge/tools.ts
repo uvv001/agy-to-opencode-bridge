@@ -21,7 +21,7 @@ export const AUTO_FIX_ATTEMPTS_SCHEMA = {
   enum: [0, 1],
   default: 0,
   description:
-    "Explicit opt-in bounded retry on failed verification (default 0 = Phase 1 behavior: failed, patch preserved, commit withheld). When 1, at most one budget-bounded continuation runs with the redacted verification failure tail; never loops more than once. Also accepted as budgets.auto_fix_attempts.",
+    "Explicit opt-in bounded retry on failed verification (default 0: failed verification marks the task failed with patch preserved and commit withheld). When 1, at most one budget-bounded continuation runs with the redacted verification failure tail; never loops more than once. Also accepted as budgets.auto_fix_attempts.",
 } as const;
 export const BUDGETS_SCHEMA = {
   type: "object",

@@ -26,7 +26,7 @@ Never use compliance checklists ("verify items 1..N landed") as review prompts â
 - **Target:** Point `workspace` directly at the live implementation worktree (e.g., `<repo-parent>/.<repo-name>.offload/<task_id>`) so the reviewer reads the actual modified source files and `git diff <base_sha>..HEAD`, not only `changes.patch`.
 - **Cross-family rule:** Select an OpenCode model whose `review_family` (from `opencode_models`) differs from the implementation author's `review_family`.
 - **Mandate:** Instruct the reviewer to actively break the change across:
-  1. Security & confinement boundaries (ToS R1â€“R5, permission races, path/symlink traversal, secret redaction before truncation).
+  1. Security & confinement boundaries (no credential forwarding or `agy` spawns, permission races, path/symlink traversal, secret redaction before truncation).
   2. Concurrency, locking, timeout, and cancellation races (resource leaks on abort/error, stale cache/restart recovery, state-machine re-entry).
   3. Test rigor (vacuous assertions, mocked-away code paths, leaked `/tmp` dirs or orphan sessions).
 - **Required output:** Grouped into **BLOCKERS** (`file:line`, concrete failure scenario, fix), **NON-BLOCKING**, and `VERDICT: APPROVE | REQUEST_CHANGES`.

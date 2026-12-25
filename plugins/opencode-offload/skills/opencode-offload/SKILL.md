@@ -67,6 +67,6 @@ Remove sibling worktrees and branches via `opencode_cleanup({ task_id, delete_br
 ## 5. Daemon, Conservative Mode, Attach & Hooks
 
 All tasks run in a single shared local daemon (`bridge.sock`, mode `0600`, `cwd: stateDir` inside `0700` state dir under `OPENCODE_OFFLOAD_STATE_DIR` / `PLUGIN_DATA` / `$XDG_STATE_HOME/opencode-offload`). On plugin upgrade, `build_fingerprint` mismatch automatically recycles an idle daemon; if tasks are active, `opencode_status` flags `daemon_version_mismatch: true` without interrupting work.
-- **Southbound capability probe (`DriverCaps`):** Missing OpenCode experimental routes enter southbound conservative mode (`conservative_mode: true`, `caps_degraded[]`) while preserving northbound `R1` reactive wakeups.
+- **Southbound capability probe (`DriverCaps`):** Missing OpenCode experimental routes enter southbound conservative mode (`conservative_mode: true`, `caps_degraded[]`) while preserving reactive background wakeups.
 - **`opencode_attach({ task_id })`:** Rebinds ownership after `/resume`, `/compact`, or `detached: true` launch and reconciles pending escalations live. Cross-workspace access is strictly denied.
 - **Hooks:** Pure file-read, fail-open `SessionStart`, debounced `PreInvocation`, and `Stop` (`stop-gate.sh` skips plain-running `detached: true` tasks while nudging escalated or completed-unlanded tasks).
