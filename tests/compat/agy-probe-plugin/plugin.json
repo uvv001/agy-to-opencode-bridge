@@ -1,0 +1,7 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "phase0-probe",
+  "displayName": "Phase 0 Bridge Probe",
+  "description": "Inert Phase 0 empirical validation probe plugin for Antigravity-OpenCode compatibility testing.",
+  "version": "0.1.0"
+}

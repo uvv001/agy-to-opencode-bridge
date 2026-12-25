@@ -1,0 +1,5 @@
+node_modules/
+plugins/opencode-offload/dist/
+plugins/opencode-offload/.dist-staging-*
+plugins/opencode-offload/.dist-backup-*
+

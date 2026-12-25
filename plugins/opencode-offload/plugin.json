@@ -1,0 +1,12 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "opencode-offload",
+  "displayName": "OpenCode Offload Bridge",
+  "description": "Safely offload coding, review, and verification tasks to local OpenCode v2 using sibling git worktrees, scoped permissions, Tier A reverse-WS callbacks, and reactive zero-polling wakeups.",
+  "version": "0.1.4",
+  "keywords": ["opencode", "mcp", "offload", "orchestration", "hybrid-orchestration", "worktree"],
+  "suggestedPrompts": [
+    "Offload the failing test fixes in tests/http to OpenCode",
+    "Show OpenCode offload status and unlanded branches"
+  ]
+}
