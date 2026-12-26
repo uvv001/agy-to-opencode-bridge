@@ -1,0 +1,75 @@
+{
+  "mcpServers": {
+    "bridge": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/dist/bridge-server.js"],
+      "timeoutSeconds": -1,
+      "tools": {
+        "opencode_run": {
+          "eager": true,
+          "background": "always"
+        },
+        "opencode_reply_await": {
+          "eager": true,
+          "background": "always"
+        },
+        "opencode_await": {
+          "eager": true,
+          "background": "always"
+        },
+        "opencode_status": {
+          "eager": true,
+          "background": "off"
+        },
+        "opencode_cancel": {
+          "eager": true,
+          "background": "off"
+        },
+        "opencode_start": {
+          "eager": false,
+          "background": "off"
+        },
+        "opencode_respond": {
+          "eager": false,
+          "background": "off"
+        },
+        "opencode_read_artifact": {
+          "eager": false,
+          "background": "off"
+        },
+        "opencode_cleanup": {
+          "eager": false,
+          "background": "off"
+        },
+        "opencode_attach": {
+          "eager": false,
+          "background": "off"
+        },
+        "opencode_land": {
+          "eager": false,
+          "background": "off"
+        },
+        "opencode_poll": {
+          "eager": false,
+          "background": "off"
+        },
+        "opencode_steer": {
+          "eager": false,
+          "background": "off"
+        },
+        "opencode_continue": {
+          "eager": false,
+          "background": "off"
+        },
+        "opencode_ask": {
+          "eager": false,
+          "background": "off"
+        },
+        "opencode_models": {
+          "eager": false,
+          "background": "off"
+        }
+      }
+    }
+  }
+}

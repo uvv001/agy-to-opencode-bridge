@@ -1,0 +1,51 @@
+{
+  "name": "agy-to-opencode-bridge",
+  "version": "0.1.4",
+  "description": "Local MCP bridge and Antigravity plugin for safely offloading coding, research, review, and verification tasks to OpenCode v2.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/uvv001/agy-to-opencode-bridge.git"
+  },
+  "homepage": "https://github.com/uvv001/agy-to-opencode-bridge#readme",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build:plugin": "node scripts/build-plugin.mjs",
+    "configure": "node scripts/configure.ts",
+    "test": "node --test tests/compat/opencode/m1-5-plugin-hygiene.test.mjs tests/compat/opencode/m3-1-http-transport.test.mjs tests/compat/opencode/m3-2-dist-upgrade.test.mjs && node tests/compat/opencode/m1-4-verify-gate-e2e.ts --unit-only && node tests/compat/opencode/m1-5-completeness-e2e.ts --unit-only && node tests/compat/opencode/m2-1-resilience-e2e.ts --unit-only && node tests/compat/opencode/m2-2-client-mcp-e2e.ts --unit-only && node tests/compat/opencode/m2-3-ask-models-e2e.ts --unit-only && node tests/compat/opencode/m3-3-multirepo-e2e.ts --unit-only",
+    "compat:m3-2-dist": "node --test tests/compat/opencode/m3-2-dist-upgrade.test.mjs",
+    "compat:m3-3-e2e": "node tests/compat/opencode/m3-3-multirepo-e2e.ts",
+    "compat:p0-04": "node tests/compat/opencode/p0-04-permissions.ts",
+    "compat:p0-05": "node tests/compat/opencode/p0-05-forms.ts",
+    "compat:p0-06": "node tests/compat/opencode/p0-06-client-mcp.ts",
+    "compat:p0-07": "node tests/compat/opencode/p0-07-silent-synthetic.ts",
+    "compat:p0-08": "node tests/compat/opencode/p0-08-instructions-compaction.ts",
+    "compat:p0-09": "node tests/compat/opencode/p0-09-worktree-agents.ts",
+    "compat:p0-10": "node tests/compat/opencode/p0-10-crash-recovery.ts",
+    "compat:p0-10-strict": "node tests/compat/opencode/p0-10-crash-recovery.ts --strict-log",
+    "compat:p0-11": "node tests/compat/opencode/p0-11-completion-cost.ts",
+    "compat:p0-12": "node tests/compat/opencode/p0-12-loopback.ts",
+    "compat:p0-13": "node tests/compat/opencode/p0-13-usage-schema.ts",
+    "compat:v01-e2e": "node tests/compat/opencode/v01-bridge-e2e.ts",
+    "compat:m1-1-daemon": "node tests/compat/opencode/m1-1-daemon-e2e.ts",
+    "compat:m1-3-shell-probe": "node tests/compat/opencode/m1-3-shell-perms-probe.ts",
+    "compat:m1-3-e2e": "node tests/compat/opencode/m1-3-shell-land-e2e.ts",
+    "compat:m1-4-e2e": "node tests/compat/opencode/m1-4-verify-gate-e2e.ts",
+    "compat:m1-5-e2e": "node tests/compat/opencode/m1-5-completeness-e2e.ts",
+    "compat:m2-1-e2e": "node tests/compat/opencode/m2-1-resilience-e2e.ts",
+    "compat:m2-2-e2e": "node tests/compat/opencode/m2-2-client-mcp-e2e.ts",
+    "compat:m2-3-e2e": "node tests/compat/opencode/m2-3-ask-models-e2e.ts",
+    "compat:p0-14-smoke": "node tests/compat/opencode/p0-14-soak.ts --smoke",
+    "compat:p0-14-soak": "node tests/compat/opencode/p0-14-soak.ts",
+    "compat:wave-a": "pnpm run compat:p0-12 && pnpm run compat:p0-13 && pnpm run compat:p0-04 && pnpm run compat:p0-05 && pnpm run compat:p0-06 && pnpm run compat:p0-07 && pnpm run compat:p0-08 && pnpm run compat:p0-09 && pnpm run compat:p0-10 && pnpm run compat:p0-11"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.8.0"
+  }
+}

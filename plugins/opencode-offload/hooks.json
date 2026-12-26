@@ -1,0 +1,25 @@
+{
+  "opencode-offload-hooks": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "./scripts/session-start.sh",
+        "timeout": 10
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "./scripts/pre-invocation.sh",
+        "timeout": 10
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "./scripts/stop-gate.sh",
+        "timeout": 10
+      }
+    ]
+  }
+}
