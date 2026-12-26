@@ -54,6 +54,31 @@ function makeTempDir(prefix: string): string {
   return dir;
 }
 
+/**
+ * Hermetic unit config isolation: an empty XDG_CONFIG_HOME with no
+ * OPENCODE_OFFLOAD_CONFIG_FILE override so a host
+ * ~/.config/opencode-offload/config.json can never restrict unit tests.
+ */
+function isolateUnitConfigEnv(): () => void {
+  const previousXdgConfigHome = process.env.XDG_CONFIG_HOME;
+  const previousConfigFile = process.env.OPENCODE_OFFLOAD_CONFIG_FILE;
+  const isolatedConfigHome = makeTempDir("oc-m21-xdg-config-");
+  process.env.XDG_CONFIG_HOME = isolatedConfigHome;
+  delete process.env.OPENCODE_OFFLOAD_CONFIG_FILE;
+  return () => {
+    if (previousXdgConfigHome === undefined) {
+      delete process.env.XDG_CONFIG_HOME;
+    } else {
+      process.env.XDG_CONFIG_HOME = previousXdgConfigHome;
+    }
+    if (previousConfigFile === undefined) {
+      delete process.env.OPENCODE_OFFLOAD_CONFIG_FILE;
+    } else {
+      process.env.OPENCODE_OFFLOAD_CONFIG_FILE = previousConfigFile;
+    }
+  };
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -1830,6 +1855,13 @@ async function main(): Promise<void> {
   const ocBefore = new Set(listOcTmpDirs());
   const prevDefaultModel = process.env.OPENCODE_OFFLOAD_DEFAULT_MODEL;
   process.env.OPENCODE_OFFLOAD_DEFAULT_MODEL = "mock-provider/mock-model#low";
+  let restoreConfigEnv: (() => void) | null = isolateUnitConfigEnv();
+  const restoreConfigEnvOnce = () => {
+    if (restoreConfigEnv) {
+      restoreConfigEnv();
+      restoreConfigEnv = null;
+    }
+  };
   try {
     unitDriverCaps();
     await capsIntegration();
@@ -1848,12 +1880,14 @@ async function main(): Promise<void> {
     await nb5RejectedReceipt();
     await nb6PnpmProbe();
     await detachedRestartPersistence();
+    restoreConfigEnvOnce();
     if (!UNIT_ONLY) {
       await liveCapabilitiesProbe();
       await liveDaemonSection();
     }
     console.log(JSON.stringify({ step: "m2-1-e2e-pass", unit_only: UNIT_ONLY }));
   } finally {
+    restoreConfigEnvOnce();
     if (prevDefaultModel === undefined) {
       delete process.env.OPENCODE_OFFLOAD_DEFAULT_MODEL;
     } else {

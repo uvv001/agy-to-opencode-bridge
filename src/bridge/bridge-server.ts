@@ -179,6 +179,17 @@ class UdsClient {
     try {
       ensureStateDir(this.stateDir);
       const selfPath = fs.realpathSync(fileURLToPath(import.meta.url));
+      // Only override OPENCODE_OFFLOAD_STATE_DIR when the caller set it
+      // explicitly or when this shim's resolved state dir differs from the
+      // inherited environment's resolution. In production, letting the daemon
+      // resolve the state dir itself from PLUGIN_DATA/XDG_STATE_HOME/HOME
+      // avoids entering the isolated-state-dir mode that masks the user's
+      // ~/.config/opencode-offload/config.json.
+      const explicitStateOverride = process.env.OPENCODE_OFFLOAD_STATE_DIR?.trim();
+      const stateDirEnv =
+        explicitStateOverride || this.stateDir !== resolveStateDir()
+          ? this.stateDir
+          : undefined;
       const child = spawn(process.execPath, [selfPath, "--daemon"], {
         detached: true,
         stdio: "ignore",
@@ -187,7 +198,7 @@ class UdsClient {
         // set in this shim's environment, so a daemon spawned from an
         // in-place-upgraded dist/ reads its own fresh build-info.json.
         env: scrubbedEnv({
-          OPENCODE_OFFLOAD_STATE_DIR: this.stateDir,
+          OPENCODE_OFFLOAD_STATE_DIR: stateDirEnv,
         }),
         cwd: this.stateDir,
       });

@@ -16,7 +16,7 @@ export function resolveCompatTestModel(overrideEnvVar?: string): string {
   const override = rawOverride.trim();
   if (!override) {
     throw new Error(
-      `No OpenCode test model configured. Set ${overrideEnvVar ? `${overrideEnvVar} or ` : ""}OPENCODE_E2E_MODEL="provider/model[#variant]" (or run "pnpm run configure") to run live OpenCode E2E tests.`,
+      `No OpenCode test model configured. Set ${overrideEnvVar ? `${overrideEnvVar} or ` : ""}OPENCODE_E2E_MODEL="provider/model[#variant]" (or configure ~/.config/opencode-offload/config.json via the "opencode-offload-configure" skill) to run live OpenCode E2E tests.`,
     );
   }
   if (!MODEL_SLUG_PATTERN.test(override)) {

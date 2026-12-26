@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import net from "node:net";
@@ -9,6 +9,7 @@ import { spawn, execFileSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { getEventListeners } from "node:events";
+import { redactSecrets } from "../../../src/bridge/env.ts";
 import { TaskManager } from "../../../src/bridge/task-manager.ts";
 import { BridgeDaemon, startDaemon } from "../../../src/bridge/daemon.ts";
 
@@ -48,6 +49,63 @@ function rmDir(dir) {
   const idx = createdDirs.indexOf(dir);
   if (idx !== -1) createdDirs.splice(idx, 1);
 }
+
+let isolatedConfigHome = null;
+function getIsolatedConfigHome() {
+  if (!isolatedConfigHome || !fs.existsSync(isolatedConfigHome)) {
+    isolatedConfigHome = mkTmp("oc-m32-xdg-config-empty-");
+  }
+  return isolatedConfigHome;
+}
+
+function buildSpawnEnv({ baseEnv = process.env, extraEnv = {} } = {}) {
+  const env = {
+    ...baseEnv,
+    XDG_CONFIG_HOME: getIsolatedConfigHome(),
+  };
+  delete env.OPENCODE_OFFLOAD_CONFIG_FILE;
+  delete env.OPENCODE_OFFLOAD_DEFAULT_MODEL;
+  delete env.OPENCODE_OFFLOAD_STATE_DIR;
+  for (const [key, value] of Object.entries(extraEnv)) {
+    if (value === undefined) {
+      delete env[key];
+    } else {
+      env[key] = value;
+    }
+  }
+  return env;
+}
+
+let savedProcessEnv = null;
+before(() => {
+  savedProcessEnv = {};
+  for (const key of [
+    "XDG_CONFIG_HOME",
+    "OPENCODE_OFFLOAD_CONFIG_FILE",
+    "OPENCODE_OFFLOAD_DEFAULT_MODEL",
+    "OPENCODE_OFFLOAD_STATE_DIR",
+  ]) {
+    savedProcessEnv[key] = process.env[key];
+  }
+  process.env.XDG_CONFIG_HOME = getIsolatedConfigHome();
+  delete process.env.OPENCODE_OFFLOAD_CONFIG_FILE;
+  delete process.env.OPENCODE_OFFLOAD_DEFAULT_MODEL;
+  delete process.env.OPENCODE_OFFLOAD_STATE_DIR;
+});
+
+after(() => {
+  if (savedProcessEnv) {
+    for (const [key, value] of Object.entries(savedProcessEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    savedProcessEnv = null;
+  }
+  if (isolatedConfigHome) {
+    rmDir(isolatedConfigHome);
+    isolatedConfigHome = null;
+  }
+});
 
 function isAlive(pid) {
   try {
@@ -196,12 +254,13 @@ function spawnShim(entry, { stateDir, cwd, extraEnv = {} }) {
   const proc = spawn(process.execPath, [entry], {
     cwd,
     stdio: ["pipe", "pipe", "pipe"],
-    env: {
-      ...process.env,
-      OPENCODE_OFFLOAD_STATE_DIR: stateDir,
-      OPENCODE_OFFLOAD_ALLOW_RPC_SHUTDOWN: "1",
-      ...extraEnv,
-    },
+    env: buildSpawnEnv({
+      extraEnv: {
+        ...(stateDir !== undefined ? { OPENCODE_OFFLOAD_STATE_DIR: stateDir } : {}),
+        OPENCODE_OFFLOAD_ALLOW_RPC_SHUTDOWN: "1",
+        ...extraEnv,
+      },
+    }),
   });
   proc.stderr.on("data", () => {});
   return new McpClient(proc);
@@ -212,12 +271,13 @@ function spawnDaemon({ stateDir, cwd, extraEnv = {}, entry = srcEntry }) {
     cwd,
     stdio: "ignore",
     detached: false,
-    env: {
-      ...process.env,
-      OPENCODE_OFFLOAD_STATE_DIR: stateDir,
-      OPENCODE_OFFLOAD_ALLOW_RPC_SHUTDOWN: "1",
-      ...extraEnv,
-    },
+    env: buildSpawnEnv({
+      extraEnv: {
+        OPENCODE_OFFLOAD_STATE_DIR: stateDir,
+        OPENCODE_OFFLOAD_ALLOW_RPC_SHUTDOWN: "1",
+        ...extraEnv,
+      },
+    }),
   });
   proc.on("error", () => {});
   if (proc.pid) spawnedDaemonPids.add(proc.pid);
@@ -314,7 +374,7 @@ test("isolated copy zero-node_modules boot via dist/", async () => {
 
     client = spawnShim(path.join(isoPlugin, "dist", "bridge-server.js"), { stateDir, cwd: workspace });
     const init = await client.request("initialize", { protocolVersion: "2025-11-25" });
-    assert.equal(init.result?.serverInfo?.version, "0.1.4");
+    assert.equal(init.result?.serverInfo?.version, "0.1.5");
 
     const tools = await client.request("tools/list", {});
     assert.equal(tools.result?.tools?.length, 16);
@@ -324,12 +384,12 @@ test("isolated copy zero-node_modules boot via dist/", async () => {
 
     const { payload } = await client.callTool("opencode_status", {});
     assert.ok(payload, "opencode_status payload must parse");
-    assert.equal(payload.daemon_version, "0.1.4");
+    assert.equal(payload.daemon_version, "0.1.5");
     assert.equal(payload.build_fingerprint, buildInfo.build_fingerprint);
     assert.ok(!payload.daemon_version_mismatch, "matched fingerprints must not flag mismatch");
 
     const service = JSON.parse(fs.readFileSync(path.join(stateDir, "service.json"), "utf8"));
-    assert.equal(service.daemon_version, "0.1.4");
+    assert.equal(service.daemon_version, "0.1.5");
     assert.equal(service.build_fingerprint, buildInfo.build_fingerprint);
   } finally {
     if (client) await client.close().catch(() => {});
@@ -779,8 +839,8 @@ test("active task blocks recycle and surfaces daemon_version_mismatch", async ()
     assert.equal(payload.daemon_version_mismatch, true);
     assert.equal(payload.running_build_fingerprint, "old-fp");
     assert.equal(payload.shim_build_fingerprint, "new-fp");
-    assert.equal(payload.running_version, "0.1.4");
-    assert.equal(payload.shim_version, "0.1.4");
+    assert.equal(payload.running_version, "0.1.5");
+    assert.equal(payload.shim_version, "0.1.5");
     assert.ok(Number(payload.active_count) >= 1, `active_count must be >=1, got ${payload.active_count}`);
     assert.ok(isAlive(oldPid), "active daemon must NOT be recycled/interrupted");
     assert.equal(payload.daemon_pid, oldPid, "shim must remain connected to the old daemon");
@@ -789,14 +849,14 @@ test("active task blocks recycle and surfaces daemon_version_mismatch", async ()
     assert.equal(structured.daemon_version_mismatch, true, "structuredContent must flag mismatch");
     assert.equal(structured.running_build_fingerprint, "old-fp");
     assert.equal(structured.shim_build_fingerprint, "new-fp");
-    assert.equal(structured.running_version, "0.1.4");
-    assert.equal(structured.shim_version, "0.1.4");
+    assert.equal(structured.running_version, "0.1.5");
+    assert.equal(structured.shim_version, "0.1.5");
     const textPayload = JSON.parse(result.content[0].text);
     assert.equal(textPayload.daemon_version_mismatch, true, "content[0].text JSON must flag mismatch");
     assert.equal(textPayload.running_build_fingerprint, "old-fp");
     assert.equal(textPayload.shim_build_fingerprint, "new-fp");
-    assert.equal(textPayload.running_version, "0.1.4");
-    assert.equal(textPayload.shim_version, "0.1.4");
+    assert.equal(textPayload.running_version, "0.1.5");
+    assert.equal(textPayload.shim_version, "0.1.5");
     // pending_escalation_count is surfaced on the task entry. NOTE: the
     // >=1 needs_permission count is asserted deterministically in the
     // in-process active-work test above; here the daemon's boot/status
@@ -1189,13 +1249,13 @@ test("BLOCKER1b: -32099 retry socket teardown does not corrupt replacement socke
         pid: process.pid,
         procStartTime: procStartTimeFor(process.pid),
         startedAt: new Date().toISOString(),
-        version: "0.1.4",
+        version: "0.1.5",
         build_fingerprint: "old-fp",
       }),
     );
     const statusPayload = (pid) => ({
       daemon_pid: pid,
-      daemon_version: "0.1.4",
+      daemon_version: "0.1.5",
       build_fingerprint: "new-fp",
       tasks: [],
       count: 0,
@@ -1231,7 +1291,7 @@ test("BLOCKER1b: -32099 retry socket teardown does not corrupt replacement socke
               respond({
                 jsonrpc: "2.0",
                 id: msg.id,
-                result: { build_fingerprint: "new-fp", daemon_version: "0.1.4", version: "0.1.4", daemon_pid: 1111 },
+                result: { build_fingerprint: "new-fp", daemon_version: "0.1.5", version: "0.1.5", daemon_pid: 1111 },
               });
             } else {
               fake.conn2HandshakeStarted = true;
@@ -1247,7 +1307,7 @@ test("BLOCKER1b: -32099 retry socket teardown does not corrupt replacement socke
                 respond({
                   jsonrpc: "2.0",
                   id: msg.id,
-                  result: { build_fingerprint: "new-fp", daemon_version: "0.1.4", version: "0.1.4", daemon_pid: 2222 },
+                  result: { build_fingerprint: "new-fp", daemon_version: "0.1.5", version: "0.1.5", daemon_pid: 2222 },
                 });
               }, 250);
             }
@@ -1499,6 +1559,7 @@ test("standalone listModels cold-empty retry keeps event loop ref'd (no silent e
     cwd: repoRoot,
     encoding: "utf8",
     timeout: 15_000,
+    env: buildSpawnEnv(),
   });
   const parsed = JSON.parse(out.trim().split("\n").pop() || "{}");
   assert.deepEqual(parsed, { completed: true, calls: 2, count: 1 });
@@ -1630,12 +1691,14 @@ function spawnRootsShim({ stateDir, cwd }) {
   const proc = spawn(process.execPath, [distEntry], {
     cwd,
     stdio: ["pipe", "pipe", "pipe"],
-    env: {
-      ...process.env,
-      OPENCODE_OFFLOAD_STATE_DIR: stateDir,
-      OPENCODE_OFFLOAD_ALLOW_RPC_SHUTDOWN: "1",
-      ANTIGRAVITY_CONVERSATION_ID: "",
-    },
+    env: buildSpawnEnv({
+      extraEnv: {
+        OPENCODE_OFFLOAD_STATE_DIR: stateDir,
+        OPENCODE_OFFLOAD_ALLOW_RPC_SHUTDOWN: "1",
+        OPENCODE_OFFLOAD_DEFAULT_MODEL: "mock-provider/mock-model#low",
+        ANTIGRAVITY_CONVERSATION_ID: "",
+      },
+    }),
   });
   proc.stderr.on("data", () => {});
   return new RootsMcpClient(proc);
@@ -1680,7 +1743,7 @@ test("m3-4a: roots/list resolves repo A from non-git shim cwd for status and wor
     assert.equal(st.payload.status, "completed");
     assert.equal(st.payload.workspace_path, fs.realpathSync(repoA));
     assert.equal(st.payload.repo_root, fs.realpathSync(repoA));
-    assert.equal(st.payload.daemon_version, "0.1.4");
+    assert.equal(st.payload.daemon_version, "0.1.5");
     assert.equal(typeof st.payload.daemon_pid, "number");
     assert.ok(client.rootsRequestsSeen.length >= 1, "shim must issue roots/list");
 
@@ -2091,83 +2154,1609 @@ test("m3-4g: roots-capable client with empty/failed roots/list fails closed (nev
   }
 });
 
-test("config.json & OPENCODE_OFFLOAD_DEFAULT_MODEL resolution + fail-closed when unconfigured", async () => {
-  const { parseModelSlug } = await import("../../../src/bridge/task-manager.ts");
+test("config.json policy: unconfigured setup hint, allowlist enforcement, default_model, fail-closed errors, models filtering, hermetic isolation", async () => {
+  const { parseModelSlug, TaskManager } = await import("../../../src/bridge/task-manager.ts");
   const {
+    isCatalogModelAllowed,
+    isModelAllowed,
+    loadBridgeConfig,
+    MAX_CONFIG_BYTES,
     readBridgeConfig,
+    resolveConfigCandidates,
     resolveConfiguredDefaultModel,
     writeBridgeConfig,
   } = await import("../../../src/bridge/state-dir.ts");
+  const { BridgeDaemon } = await import("../../../src/bridge/daemon.ts");
 
   const tmpDir = mkTmp("oc-m32-cfg-");
-  const stateDir = path.join(tmpDir, "state");
   const xdgConfigHome = path.join(tmpDir, "xdg-config");
-  const customCfgPath = path.join(tmpDir, "custom-config.json");
-  fs.mkdirSync(stateDir, { recursive: true });
   fs.mkdirSync(xdgConfigHome, { recursive: true });
+  const envKeys = [
+    "OPENCODE_OFFLOAD_STATE_DIR",
+    "OPENCODE_OFFLOAD_CONFIG_FILE",
+    "OPENCODE_OFFLOAD_DEFAULT_MODEL",
+    "XDG_CONFIG_HOME",
+  ];
+  const savedEnv = {};
+  for (const key of envKeys) savedEnv[key] = process.env[key];
+
+  const setAmbient = (stateDir) => {
+    process.env.OPENCODE_OFFLOAD_STATE_DIR = stateDir;
+    process.env.XDG_CONFIG_HOME = xdgConfigHome;
+    delete process.env.OPENCODE_OFFLOAD_CONFIG_FILE;
+    delete process.env.OPENCODE_OFFLOAD_DEFAULT_MODEL;
+  };
+  const stateConfigPath = (dir) => path.join(dir, "config.json");
+  const writeRaw = (dir, content) => {
+    fs.mkdirSync(dir, { recursive: true });
+    const file = stateConfigPath(dir);
+    try {
+      fs.unlinkSync(file);
+    } catch {}
+    fs.writeFileSync(
+      file,
+      typeof content === "string" ? content : `${JSON.stringify(content, null, 2)}\n`,
+      { mode: 0o600 },
+    );
+    return file;
+  };
+  const makeSymlinkConfig = (dir, target) => {
+    fs.mkdirSync(dir, { recursive: true });
+    const file = stateConfigPath(dir);
+    try {
+      fs.unlinkSync(file);
+    } catch {}
+    fs.symlinkSync(target, file);
+    return file;
+  };
+  const envFor = (dir) => ({
+    XDG_CONFIG_HOME: xdgConfigHome,
+    OPENCODE_OFFLOAD_STATE_DIR: dir,
+  });
+
+  const catalogRaw = [
+    { providerID: "prov-a", id: "model-a", variants: ["low", "high"] },
+    { providerID: "prov-b", id: "model-b", variants: ["low"] },
+    { providerID: "prov-c", id: "model-c" },
+  ];
+  const makeFake = (opts = {}) => {
+    const state = {
+      listModelsCalls: 0,
+      createSessionCalls: 0,
+      promptCalls: 0,
+      lastCreateModel: null,
+    };
+    const fake = {
+      state,
+      async listModels() {
+        state.listModelsCalls += 1;
+        return opts.catalog ?? catalogRaw;
+      },
+      async createSession(input) {
+        state.createSessionCalls += 1;
+        state.lastCreateModel = input?.model ?? null;
+        if (opts.createSessionError) throw new Error(opts.createSessionError);
+        return { id: `ses_cfg_${state.createSessionCalls}` };
+      },
+      async listActive() {
+        return {};
+      },
+      async prompt() {
+        state.promptCalls += 1;
+        return {};
+      },
+      async interrupt() {},
+      async deleteSession() {},
+      async close() {},
+      async openEventStream() {
+        throw new Error("cfg test no monitor");
+      },
+    };
+    return fake;
+  };
 
   try {
-    // 1. Unconfigured: resolveConfiguredDefaultModel returns null & parseModelSlug fails closed.
-    const cleanEnv = { XDG_CONFIG_HOME: xdgConfigHome };
-    assert.equal(resolveConfiguredDefaultModel(stateDir, cleanEnv), null);
+    delete process.env.OPENCODE_OFFLOAD_CONFIG_FILE;
+    delete process.env.OPENCODE_OFFLOAD_DEFAULT_MODEL;
+    process.env.XDG_CONFIG_HOME = xdgConfigHome;
+    process.env.OPENCODE_OFFLOAD_STATE_DIR = path.join(tmpDir, "ambient-initial");
+
+    const policyWs = path.join(tmpDir, "policy-ws");
+    fs.mkdirSync(policyWs, { recursive: true });
+    const gitWsDir = path.join(tmpDir, "git-ws");
+    fs.mkdirSync(gitWsDir, { recursive: true });
+    const gitWs = initGitRepo(gitWsDir);
+
+    /* ------------------- (a) unconfigured status / models / start ------------------- */
+    const unconfDir = path.join(tmpDir, "state-unconfigured");
+    fs.mkdirSync(unconfDir, { recursive: true });
+    const unconfLoaded = loadBridgeConfig(unconfDir, envFor(unconfDir));
+    assert.equal(unconfLoaded.status, "ok");
+    assert.equal(unconfLoaded.configured, false);
+    assert.deepEqual(unconfLoaded.allowedModels, []);
+    assert.equal(unconfLoaded.defaultModel, null);
+    assert.equal(unconfLoaded.routingInstructions, null);
     assert.throws(
-      () => parseModelSlug(undefined, resolveConfiguredDefaultModel(stateDir, cleanEnv)),
-      /No OpenCode model specified and no default_model configured/,
+      () => parseModelSlug(undefined, unconfLoaded.defaultModel),
+      (err) =>
+        err instanceof Error &&
+        /No OpenCode model specified/.test(err.message) &&
+        /opencode-offload-configure/.test(err.message),
     );
 
-    // 2. XDG config.json works when OPENCODE_OFFLOAD_STATE_DIR is not set.
-    const xdgFile = path.join(xdgConfigHome, "opencode-offload", "config.json");
-    writeBridgeConfig(xdgFile, {
-      default_model: "mock-provider/xdg-default#low",
-      review_model: "alt-provider/xdg-review#high",
-      fallback_models: ["alt-provider/xdg-fallback"],
+    setAmbient(unconfDir);
+    const fakeUnconf = makeFake();
+    const daemonUnconf = new BridgeDaemon({
+      stateDir: unconfDir,
+      defaultWorkspace: policyWs,
+      client: fakeUnconf,
+      clientMcpTransport: null,
+      buildFingerprint: "cfg-unconf",
     });
-    assert.equal(resolveConfiguredDefaultModel(stateDir, cleanEnv), "mock-provider/xdg-default#low");
-    const parsedXdg = readBridgeConfig(stateDir, cleanEnv);
-    assert.equal(parsedXdg.review_model, "alt-provider/xdg-review#high");
-    assert.deepEqual(parsedXdg.fallback_models, ["alt-provider/xdg-fallback"]);
+    try {
+      const stRes = await daemonUnconf.dispatchTool(
+        "opencode_status",
+        {},
+        { callerWorkspace: policyWs },
+      );
+      const stPayload = stRes.structuredContent;
+      assert.equal(stPayload.configured, false);
+      assert.match(String(stPayload.setup_hint ?? ""), /opencode-offload-configure/);
+      assert.equal(stPayload.config_error, undefined);
+      assert.deepEqual(stPayload.allowed_models, []);
+      assert.equal(stPayload.routing_instructions, null);
 
-    // 3. Hermetic test isolation: setting OPENCODE_OFFLOAD_STATE_DIR prevents leaking host XDG config.
-    const isolatedEnv = { XDG_CONFIG_HOME: xdgConfigHome, OPENCODE_OFFLOAD_STATE_DIR: stateDir };
-    assert.equal(resolveConfiguredDefaultModel(stateDir, isolatedEnv), null);
+      const modelsRes = await daemonUnconf.dispatchTool(
+        "opencode_models",
+        { refresh: true },
+        { callerWorkspace: policyWs },
+      );
+      const modelsPayload = modelsRes.structuredContent;
+      assert.equal(modelsPayload.configured, false);
+      assert.match(String(modelsPayload.setup_hint ?? ""), /opencode-offload-configure/);
+      assert.equal(modelsPayload.config_error, undefined);
+      assert.equal(modelsPayload.filtered_by_allowlist, undefined);
+      assert.deepEqual(
+        modelsPayload.models.map((m) => m.slug),
+        ["prov-a/model-a", "prov-b/model-b", "prov-c/model-c"],
+      );
 
-    // 4. <stateDir>/config.json wins over XDG config.json (and works under isolated stateDir).
-    writeBridgeConfig(path.join(stateDir, "config.json"), {
-      default_model: "mock-provider/state-default",
+      await assert.rejects(
+        daemonUnconf.dispatchTool(
+          "opencode_models",
+          { include_all: "yes" },
+          { callerWorkspace: policyWs },
+        ),
+        /include_all must be a boolean/,
+      );
+
+      const tmUnconf = daemonUnconf.getTaskManager();
+      await assert.rejects(
+        tmUnconf.startTask({
+          goal: "unconfigured probe",
+          workspace: policyWs,
+          isolation: "readonly",
+          task_id: "cfg-unconf-start",
+        }),
+        (err) =>
+          err instanceof Error &&
+          /No OpenCode model specified/.test(err.message) &&
+          /opencode-offload-configure/.test(err.message),
+      );
+      assert.equal(fakeUnconf.state.createSessionCalls, 0);
+      assert.equal(
+        fs.existsSync(path.join(policyWs, ".ai", "opencode-offload", "tasks", "cfg-unconf-start")),
+        false,
+      );
+    } finally {
+      await daemonUnconf.shutdown().catch(() => {});
+    }
+
+    /* ----------------------- (b) allowed_models enforcement ----------------------- */
+    const policyDir = path.join(tmpDir, "state-policy");
+    setAmbient(policyDir);
+    // Base provider/model entry permits any valid #variant.
+    writeBridgeConfig(stateConfigPath(policyDir), {
+      allowed_models: ["prov-a/model-a"],
     });
-    assert.equal(resolveConfiguredDefaultModel(stateDir, isolatedEnv), "mock-provider/state-default");
-    assert.equal(resolveConfiguredDefaultModel(stateDir, cleanEnv), "mock-provider/state-default");
-
-    // 5. OPENCODE_OFFLOAD_CONFIG_FILE wins over stateDir/config.json.
-    writeBridgeConfig(customCfgPath, { default_model: "mock-provider/custom-file" });
-    const customEnv = { ...isolatedEnv, OPENCODE_OFFLOAD_CONFIG_FILE: customCfgPath };
-    assert.equal(resolveConfiguredDefaultModel(stateDir, customEnv), "mock-provider/custom-file");
-
-    // 6. OPENCODE_OFFLOAD_DEFAULT_MODEL wins over config.json, and explicit slug wins over all.
-    const envOverride = { ...customEnv, OPENCODE_OFFLOAD_DEFAULT_MODEL: "mock-provider/env-default#high" };
-    assert.equal(resolveConfiguredDefaultModel(stateDir, envOverride), "mock-provider/env-default#high");
-    assert.deepEqual(parseModelSlug(undefined, resolveConfiguredDefaultModel(stateDir, envOverride)), {
-      slug: "mock-provider/env-default#high",
-      model: { providerID: "mock-provider", id: "env-default", variant: "high" },
+    const fakePolicy = makeFake({ createSessionError: "sentinel: reached session creation" });
+    const tmPolicy = new TaskManager(null, fakePolicy, {
+      stateDir: policyDir,
+      clientMcpTransport: null,
     });
-    assert.deepEqual(parseModelSlug("explicit/model#low", resolveConfiguredDefaultModel(stateDir, envOverride)), {
+    try {
+      await assert.rejects(
+        tmPolicy.startTask({
+          goal: "base variant allowed probe",
+          workspace: policyWs,
+          isolation: "readonly",
+          model: "prov-a/model-a#high",
+          task_id: "cfg-base-variant",
+        }),
+        /sentinel: reached session creation/,
+      );
+      assert.equal(fakePolicy.state.createSessionCalls, 1);
+      assert.deepEqual(fakePolicy.state.lastCreateModel, {
+        providerID: "prov-a",
+        id: "model-a",
+        variant: "high",
+      });
+
+      // Pinned #variant entry allows only the exact effort.
+      writeBridgeConfig(stateConfigPath(policyDir), {
+        allowed_models: ["prov-a/model-a#low"],
+      });
+      await assert.rejects(
+        tmPolicy.startTask({
+          goal: "pinned variant rejected probe",
+          workspace: policyWs,
+          isolation: "readonly",
+          model: "prov-a/model-a#high",
+          task_id: "cfg-pinned-reject",
+        }),
+        (err) =>
+          err instanceof Error &&
+          /not allowed by allowed_models/.test(err.message) &&
+          /opencode-offload-configure/.test(err.message),
+      );
+      assert.equal(fakePolicy.state.createSessionCalls, 1, "pinned mismatch must not create a session");
+
+      await assert.rejects(
+        tmPolicy.startTask({
+          goal: "pinned variant exact probe",
+          workspace: policyWs,
+          isolation: "readonly",
+          model: "prov-a/model-a#low",
+          task_id: "cfg-pinned-exact",
+        }),
+        /sentinel: reached session creation/,
+      );
+      assert.equal(fakePolicy.state.createSessionCalls, 2);
+      assert.deepEqual(fakePolicy.state.lastCreateModel, {
+        providerID: "prov-a",
+        id: "model-a",
+        variant: "low",
+      });
+
+      // Disallowed model in worktree mode fails before worktree/session creation.
+      writeBridgeConfig(stateConfigPath(policyDir), {
+        allowed_models: ["prov-b/model-b"],
+      });
+      await assert.rejects(
+        tmPolicy.startTask({
+          goal: "disallowed worktree probe",
+          workspace: gitWs,
+          isolation: "worktree",
+          model: "prov-a/model-a#low",
+          task_id: "cfg-disallowed-worktree",
+        }),
+        (err) =>
+          err instanceof Error &&
+          /not allowed by allowed_models/.test(err.message) &&
+          /opencode-offload-configure/.test(err.message),
+      );
+      assert.equal(fakePolicy.state.createSessionCalls, 2);
+      const siblingOffload = path.join(path.dirname(gitWs), `.${path.basename(gitWs)}.offload`);
+      assert.equal(fs.existsSync(siblingOffload), false, "rejected model must not create a worktree");
+
+      // continueTask enforces allowed_models against task.state.model_slug.
+      const contTaskId = "cfg-continue-disallowed";
+      writeTaskFixture(policyWs, contTaskId, "completed", {
+        model_slug: "prov-a/model-a#low",
+        model: { providerID: "prov-a", id: "model-a", variant: "low" },
+      });
+      const fakeCont = makeFake();
+      const tmCont = new TaskManager(policyWs, fakeCont, {
+        stateDir: policyDir,
+        clientMcpTransport: null,
+      });
+      try {
+        await assert.rejects(
+          tmCont.continueTask(contTaskId, "please continue"),
+          (err) =>
+            err instanceof Error &&
+            /not allowed by allowed_models/.test(err.message) &&
+            /opencode-offload-configure/.test(err.message),
+        );
+        assert.equal(fakeCont.state.promptCalls, 0, "disallowed continue must not prompt");
+      } finally {
+        await tmCont.shutdown().catch(() => {});
+      }
+    } finally {
+      await tmPolicy.shutdown().catch(() => {});
+    }
+
+    // Exported matcher semantics.
+    assert.equal(isModelAllowed("prov-a/model-a#high", ["prov-a/model-a"]), true);
+    assert.equal(isModelAllowed("prov-a/model-a", ["prov-a/model-a"]), true);
+    assert.equal(isModelAllowed("prov-a/model-a#high", ["prov-a/model-a#low"]), false);
+    assert.equal(isModelAllowed("prov-a/model-a#low", ["prov-a/model-a#low"]), true);
+    assert.equal(isModelAllowed("anything/else#high", []), true);
+    assert.equal(isCatalogModelAllowed("prov-a/model-a", ["prov-a/model-a#low"]), true);
+    assert.equal(isCatalogModelAllowed("prov-c/model-c", ["prov-a/model-a#low"]), false);
+    assert.equal(isCatalogModelAllowed("prov-c/model-c", []), true);
+
+    /* ---------------- (c) default_model defaulting & fail-closed ---------------- */
+    const defaultDir = path.join(tmpDir, "state-default");
+    const defaultCfgPath = stateConfigPath(defaultDir);
+    writeBridgeConfig(defaultCfgPath, {
+      allowed_models: ["prov-a/model-a#low", "prov-b/model-b"],
+      routing_instructions: "Prefer prov-a for quick tasks.",
+    });
+    const loadedDefault = loadBridgeConfig(defaultDir, envFor(defaultDir));
+    assert.equal(loadedDefault.status, "ok");
+    assert.equal(loadedDefault.configured, true);
+    assert.equal(loadedDefault.defaultModel, "prov-a/model-a#low");
+    assert.deepEqual(loadedDefault.allowedModels, ["prov-a/model-a#low", "prov-b/model-b"]);
+    assert.equal(loadedDefault.configPath, path.resolve(defaultCfgPath));
+    assert.equal(loadedDefault.routingInstructions, "Prefer prov-a for quick tasks.");
+    assert.equal(resolveConfiguredDefaultModel(defaultDir, envFor(defaultDir)), "prov-a/model-a#low");
+    assert.deepEqual(parseModelSlug(undefined, loadedDefault.defaultModel), {
+      slug: "prov-a/model-a#low",
+      model: { providerID: "prov-a", id: "model-a", variant: "low" },
+    });
+
+    // Default outside allowed_models fails closed on both write and read.
+    assert.throws(
+      () =>
+        writeBridgeConfig(defaultCfgPath, {
+          allowed_models: ["prov-a/model-a"],
+          default_model: "prov-b/model-b",
+        }),
+      /not permitted by allowed_models/,
+    );
+    writeRaw(defaultDir, {
+      allowed_models: ["prov-a/model-a"],
+      default_model: "prov-b/model-b",
+    });
+    const badDefault = loadBridgeConfig(defaultDir, envFor(defaultDir));
+    assert.equal(badDefault.status, "error");
+    assert.equal(badDefault.configured, false);
+    assert.match(badDefault.error, /not permitted by allowed_models/);
+    setAmbient(defaultDir);
+    const fakeBadDefault = makeFake();
+    const tmBadDefault = new TaskManager(null, fakeBadDefault, {
+      stateDir: defaultDir,
+      clientMcpTransport: null,
+    });
+    try {
+      await assert.rejects(
+        tmBadDefault.startTask({
+          goal: "bad default probe",
+          workspace: policyWs,
+          isolation: "readonly",
+          model: "prov-a/model-a",
+          task_id: "cfg-bad-default",
+        }),
+        (err) =>
+          err instanceof Error &&
+          /invalid bridge config/.test(err.message) &&
+          /opencode-offload-configure/.test(err.message),
+      );
+      assert.equal(fakeBadDefault.state.createSessionCalls, 0);
+    } finally {
+      await tmBadDefault.shutdown().catch(() => {});
+    }
+
+    // Precedence: explicit slug > env override > config default > allowed_models[0].
+    writeBridgeConfig(defaultCfgPath, {
+      allowed_models: ["prov-a/model-a#low", "prov-b/model-b"],
+      default_model: "prov-a/model-a#low",
+    });
+    const envOverride = {
+      ...envFor(defaultDir),
+      OPENCODE_OFFLOAD_DEFAULT_MODEL: "prov-b/model-b#high",
+    };
+    assert.equal(
+      resolveConfiguredDefaultModel(defaultDir, envOverride),
+      "prov-b/model-b#high",
+    );
+    const loadedEnvOverride = loadBridgeConfig(defaultDir, envOverride);
+    assert.equal(loadedEnvOverride.status, "ok");
+    assert.equal(loadedEnvOverride.defaultModel, "prov-b/model-b#high");
+    assert.deepEqual(parseModelSlug(undefined, loadedEnvOverride.defaultModel), {
+      slug: "prov-b/model-b#high",
+      model: { providerID: "prov-b", id: "model-b", variant: "high" },
+    });
+    assert.deepEqual(parseModelSlug("explicit/model#low", loadedEnvOverride.defaultModel), {
       slug: "explicit/model#low",
       model: { providerID: "explicit", id: "model", variant: "low" },
     });
 
-    // 7. Symlinked config.json is refused on both write and read.
-    const symlinkCfg = path.join(tmpDir, "symlink-config.json");
-    fs.symlinkSync(customCfgPath, symlinkCfg);
-    assert.throws(() => writeBridgeConfig(symlinkCfg, { default_model: "a/b" }), /symlinked config/);
-    assert.deepEqual(readBridgeConfig(undefined, { OPENCODE_OFFLOAD_CONFIG_FILE: symlinkCfg }), {});
+    /* --------------------- (d) fail-closed malformed configs --------------------- */
+    const failDir = path.join(tmpDir, "state-fail");
+    const expectConfigError = (pattern) => {
+      const res = loadBridgeConfig(failDir, envFor(failDir));
+      assert.equal(res.status, "error");
+      assert.equal(res.configured, false);
+      assert.match(res.error, pattern);
+      assert.ok(res.configPath.endsWith("config.json"));
+      return res;
+    };
+    writeRaw(failDir, '{"allowed_models": ["prov-a/model-a"');
+    expectConfigError(/invalid JSON/);
+    writeRaw(failDir, { allowed_models: ["prov-a/model-a", "bad slug"] });
+    expectConfigError(/invalid model slug/);
+    writeRaw(failDir, {
+      allowed_models: ["prov-a/model-a"],
+      routing_instructions: "r".repeat(2001),
+    });
+    expectConfigError(/routing_instructions exceeds 2000/);
+    writeRaw(failDir, {
+      allowed_models: Array.from({ length: 65 }, (_, i) => `prov-a/model-${i}`),
+    });
+    expectConfigError(/between 1 and 64/);
+    writeRaw(failDir, { allowed_models: "prov-a/model-a" });
+    expectConfigError(/must be an array/);
+    writeRaw(failDir, "[]");
+    expectConfigError(/config root must be a JSON object/);
+    // >64 KiB config is rejected before parsing.
+    const hugeConfigPath = writeRaw(failDir, {
+      routing_instructions: "x".repeat(MAX_CONFIG_BYTES),
+    });
+    assert.ok(fs.statSync(hugeConfigPath).size > MAX_CONFIG_BYTES);
+    expectConfigError(new RegExp(`exceeds ${MAX_CONFIG_BYTES} bytes`));
+
+    // Symlinked config.json fails closed on read and write.
+    const symlinkTarget = path.join(tmpDir, "valid-symlink-target.json");
+    writeBridgeConfig(symlinkTarget, {
+      allowed_models: ["prov-a/model-a#low"],
+      default_model: "prov-a/model-a#low",
+    });
+    const symlinkConfig = makeSymlinkConfig(failDir, symlinkTarget);
+    expectConfigError(/symlink/);
+    assert.throws(
+      () => writeBridgeConfig(symlinkConfig, { allowed_models: ["prov-a/model-a"] }),
+      /symlinked config/,
+    );
+    assert.throws(
+      () => readBridgeConfig(undefined, { OPENCODE_OFFLOAD_CONFIG_FILE: symlinkConfig }),
+      /symlink/,
+    );
+
+    // Write-time validation bounds/slugs/routing.
+    const badWritePath = path.join(tmpDir, "bad-write-config.json");
+    assert.throws(
+      () => writeBridgeConfig(badWritePath, []),
+      /config must be an object/,
+    );
+    assert.throws(
+      () => writeBridgeConfig(badWritePath, { allowed_models: ["not a slug"] }),
+      /Invalid model slug/,
+    );
+    assert.throws(
+      () =>
+        writeBridgeConfig(badWritePath, {
+          allowed_models: Array.from({ length: 65 }, (_, i) => `prov-a/model-${i}`),
+        }),
+      /between 1 and 64/,
+    );
+    assert.throws(
+      () =>
+        writeBridgeConfig(badWritePath, {
+          routing_instructions: "x".repeat(2001),
+        }),
+      /routing_instructions exceeds 2000/,
+    );
+
+    // Corrupt config with a valid allowlist entry fails closed instead of
+    // silently filtering/dropping allowed_models.
+    writeRaw(failDir, { allowed_models: ["prov-a/model-a", "bad slug"] });
+    setAmbient(failDir);
+    const fakeFail = makeFake();
+    const tmFail = new TaskManager(null, fakeFail, {
+      stateDir: failDir,
+      clientMcpTransport: null,
+    });
+    try {
+      await assert.rejects(
+        tmFail.startTask({
+          goal: "corrupt config fail closed probe",
+          workspace: policyWs,
+          isolation: "readonly",
+          model: "prov-a/model-a",
+          task_id: "cfg-corrupt-start",
+        }),
+        (err) =>
+          err instanceof Error &&
+          /invalid bridge config/.test(err.message) &&
+          /invalid model slug/.test(err.message) &&
+          /opencode-offload-configure/.test(err.message),
+      );
+      assert.equal(fakeFail.state.createSessionCalls, 0);
+      const failModels = await tmFail.listModels();
+      assert.equal(failModels.configured, false);
+      assert.equal(failModels.setup_hint, undefined);
+      assert.match(String(failModels.config_error ?? ""), /invalid model slug/);
+    } finally {
+      await tmFail.shutdown().catch(() => {});
+    }
+
+    /* ------------ (e) opencode_models allowlist filtering & include_all ------------ */
+    const modelsDir = path.join(tmpDir, "state-models");
+    const secretToken = "cfgsecret1234567890";
+    writeBridgeConfig(stateConfigPath(modelsDir), {
+      allowed_models: ["prov-a/model-a#low", "prov-b/model-b"],
+      default_model: "prov-b/model-b",
+      routing_instructions: `Route quick tasks to prov-a; fallback prov-b. Bearer ${secretToken}`,
+    });
+    setAmbient(modelsDir);
+    const fakeModels = makeFake({ catalog: catalogRaw });
+    const tmModels = new TaskManager(policyWs, fakeModels, {
+      stateDir: modelsDir,
+      clientMcpTransport: null,
+      coldEmptyRetryMs: 1,
+    });
+    try {
+      const filtered = await tmModels.listModels();
+      assert.equal(filtered.configured, true);
+      assert.equal(filtered.config_error, undefined);
+      assert.equal(filtered.setup_hint, undefined);
+      assert.ok(String(filtered.config_path).endsWith("config.json"));
+      assert.equal(filtered.default_model, "prov-b/model-b");
+      assert.deepEqual(filtered.allowed_models, ["prov-a/model-a#low", "prov-b/model-b"]);
+      assert.equal(filtered.filtered_by_allowlist, true);
+      assert.equal(filtered.total_catalog_count, 3);
+      assert.deepEqual(
+        filtered.models.map((m) => m.slug),
+        ["prov-a/model-a", "prov-b/model-b"],
+      );
+      assert.ok(filtered.models.every((m) => m.allowed === true));
+      assert.ok(typeof filtered.routing_instructions === "string");
+      assert.ok(!filtered.routing_instructions.includes(secretToken));
+      assert.ok(filtered.routing_instructions.includes("Bearer [REDACTED]"));
+      assert.equal(fakeModels.state.listModelsCalls, 1);
+
+      // Cached include_all:true returns full catalog with allowed flags.
+      const fullCached = await tmModels.listModels({ include_all: true });
+      assert.equal(fullCached.cached, true);
+      assert.equal(fakeModels.state.listModelsCalls, 1, "cached include_all must not refetch");
+      assert.equal(fullCached.filtered_by_allowlist, undefined);
+      assert.equal(fullCached.total_catalog_count, 3);
+      assert.deepEqual(
+        fullCached.models.map((m) => [m.slug, m.allowed]),
+        [
+          ["prov-a/model-a", true],
+          ["prov-b/model-b", true],
+          ["prov-c/model-c", false],
+        ],
+      );
+      assert.ok(!fullCached.routing_instructions.includes(secretToken));
+      assert.ok(fullCached.routing_instructions.includes("Bearer [REDACTED]"));
+
+      const fullFresh = await tmModels.listModels({ include_all: true, refresh: true });
+      assert.equal(fullFresh.cached, false);
+      assert.equal(fakeModels.state.listModelsCalls, 2);
+      assert.equal(fullFresh.models.length, 3);
+      assert.equal(fullFresh.total_catalog_count, 3);
+      assert.ok(String(fullFresh.routing_instructions).includes("[REDACTED]"));
+      assert.ok(!String(fullFresh.routing_instructions).includes(secretToken));
+    } finally {
+      await tmModels.shutdown().catch(() => {});
+    }
+
+    // opencode_status summary surface includes configured policy + redacted routing.
+    const daemonModels = new BridgeDaemon({
+      stateDir: modelsDir,
+      defaultWorkspace: policyWs,
+      client: fakeModels,
+      clientMcpTransport: null,
+      buildFingerprint: "cfg-models",
+    });
+    try {
+      const stRes = await daemonModels.dispatchTool(
+        "opencode_status",
+        {},
+        { callerWorkspace: policyWs },
+      );
+      const stPayload = stRes.structuredContent;
+      assert.equal(stPayload.configured, true);
+      assert.equal(stPayload.default_model, "prov-b/model-b");
+      assert.ok(String(stPayload.config_path).endsWith("config.json"));
+      assert.deepEqual(stPayload.allowed_models, ["prov-a/model-a#low", "prov-b/model-b"]);
+      assert.ok(!String(stPayload.routing_instructions).includes(secretToken));
+      assert.ok(String(stPayload.routing_instructions).includes("[REDACTED]"));
+      assert.equal(stPayload.setup_hint, undefined);
+      assert.equal(stPayload.config_error, undefined);
+    } finally {
+      await daemonModels.shutdown().catch(() => {});
+    }
+
+    /* ------------------- (f) hermetic isolation with state dir env ------------------- */
+    const xdg2 = path.join(tmpDir, "xdg-hermetic");
+    const xdg2Config = path.join(xdg2, "opencode-offload", "config.json");
+    writeBridgeConfig(xdg2Config, {
+      allowed_models: ["prov-a/model-a"],
+      default_model: "prov-a/model-a",
+    });
+    const xdgOnlyEnv = { XDG_CONFIG_HOME: xdg2 };
+    assert.deepEqual(resolveConfigCandidates(undefined, xdgOnlyEnv), [path.resolve(xdg2Config)]);
+    const loadedXdg = loadBridgeConfig(undefined, xdgOnlyEnv);
+    assert.equal(loadedXdg.status, "ok");
+    assert.equal(loadedXdg.configured, true);
+    assert.equal(loadedXdg.defaultModel, "prov-a/model-a");
+    assert.equal(loadedXdg.configPath, path.resolve(xdg2Config));
+
+    const isoState = path.join(tmpDir, "state-hermetic-iso");
+    const isolatedEnv = {
+      XDG_CONFIG_HOME: xdg2,
+      OPENCODE_OFFLOAD_STATE_DIR: isoState,
+    };
+    const isoCandidates = resolveConfigCandidates(isoState, isolatedEnv);
+    assert.deepEqual(isoCandidates, [path.resolve(stateConfigPath(isoState))]);
+    assert.ok(!isoCandidates.includes(path.resolve(xdg2Config)));
+    const loadedIso = loadBridgeConfig(isoState, isolatedEnv);
+    assert.equal(loadedIso.status, "ok");
+    assert.equal(loadedIso.configured, false);
+    assert.deepEqual(loadedIso.allowedModels, []);
+    assert.equal(loadedIso.defaultModel, null);
+    assert.equal(resolveConfiguredDefaultModel(isoState, isolatedEnv), null);
+
+    // Explicit OPENCODE_OFFLOAD_CONFIG_FILE still wins when state-dir override is set.
+    const explicitEnv = { ...isolatedEnv, OPENCODE_OFFLOAD_CONFIG_FILE: xdg2Config };
+    assert.deepEqual(resolveConfigCandidates(isoState, explicitEnv), [path.resolve(xdg2Config)]);
+    const loadedExplicit = loadBridgeConfig(isoState, explicitEnv);
+    assert.equal(loadedExplicit.status, "ok");
+    assert.equal(loadedExplicit.configured, true);
+    assert.equal(loadedExplicit.defaultModel, "prov-a/model-a");
+
+    // Ambient process.env with OPENCODE_OFFLOAD_STATE_DIR set must ignore XDG config.
+    process.env.OPENCODE_OFFLOAD_STATE_DIR = isoState;
+    process.env.XDG_CONFIG_HOME = xdg2;
+    delete process.env.OPENCODE_OFFLOAD_CONFIG_FILE;
+    delete process.env.OPENCODE_OFFLOAD_DEFAULT_MODEL;
+    const ambientIso = loadBridgeConfig(isoState);
+    assert.equal(ambientIso.status, "ok");
+    assert.equal(ambientIso.configured, false);
+    assert.equal(ambientIso.defaultModel, null);
+    assert.equal(ambientIso.configPath, path.resolve(stateConfigPath(isoState)));
   } finally {
+    for (const key of envKeys) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
     rmDir(tmpDir);
+  }
+});
+
+test("m3-2 hardening: fail-closed config schema, strict slugs, env default validation, home redaction, and live listModels reload", async () => {
+  const { parseModelSlug } = await import("../../../src/bridge/task-manager.ts");
+  const {
+    formatConfigPathLabel,
+    isModelAllowed,
+    isValidModelSlug,
+    loadBridgeConfig,
+    MAX_CONFIG_BYTES,
+    resolveConfiguredDefaultModel,
+    splitModelSlug,
+    writeBridgeConfig,
+  } = await import("../../../src/bridge/state-dir.ts");
+
+  const tmpDir = mkTmp("oc-m32-hard-");
+  const xdg = path.join(tmpDir, "xdg");
+  fs.mkdirSync(xdg, { recursive: true });
+  const envKeys = [
+    "OPENCODE_OFFLOAD_STATE_DIR",
+    "OPENCODE_OFFLOAD_CONFIG_FILE",
+    "OPENCODE_OFFLOAD_DEFAULT_MODEL",
+    "XDG_CONFIG_HOME",
+    "HOME",
+  ];
+  const savedEnv = {};
+  for (const key of envKeys) savedEnv[key] = process.env[key];
+
+  const stateDir = path.join(tmpDir, "state");
+  const ws = path.join(tmpDir, "ws");
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.mkdirSync(ws, { recursive: true });
+
+  const envFor = (dir = stateDir, extra = {}) => ({
+    XDG_CONFIG_HOME: xdg,
+    OPENCODE_OFFLOAD_STATE_DIR: dir,
+    ...extra,
+  });
+  const writeRaw = (dir, content) => {
+    const file = path.join(dir, "config.json");
+    fs.mkdirSync(dir, { recursive: true });
+    try {
+      fs.unlinkSync(file);
+    } catch {}
+    fs.writeFileSync(
+      file,
+      typeof content === "string" ? content : `${JSON.stringify(content, null, 2)}\n`,
+      { mode: 0o600 },
+    );
+    return file;
+  };
+  const withEnv = (dir = stateDir, extra = {}) => {
+    process.env.XDG_CONFIG_HOME = xdg;
+    process.env.OPENCODE_OFFLOAD_STATE_DIR = dir;
+    delete process.env.OPENCODE_OFFLOAD_CONFIG_FILE;
+    delete process.env.OPENCODE_OFFLOAD_DEFAULT_MODEL;
+    for (const [key, value] of Object.entries(extra)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  };
+
+  const catalogRaw = [
+    { providerID: "prov-a", id: "model-a", variants: ["low", "high"] },
+    { providerID: "prov-b", id: "model-b", variants: [] },
+    { providerID: "prov-c", id: "model-c" },
+  ];
+  const makeFake = () => {
+    const state = { listCalls: 0 };
+    const fake = {
+      state,
+      async listModels() {
+        state.listCalls += 1;
+        return catalogRaw;
+      },
+      async createSession() {
+        return { id: "ses_hard" };
+      },
+      async listActive() {
+        return {};
+      },
+      async prompt() {
+        return {};
+      },
+      async interrupt() {},
+      async deleteSession() {},
+      async close() {},
+      async openEventStream() {
+        throw new Error("hardening test no monitor");
+      },
+    };
+    return fake;
+  };
+
+  try {
+    /* strict slug parsing incl. slash-bearing ids */
+    const slashSlug = "openrouter/anthropic/model-x#high";
+    assert.deepEqual(splitModelSlug(slashSlug), {
+      base: "openrouter/anthropic/model-x",
+      provider: "openrouter",
+      id: "anthropic/model-x",
+      variant: "high",
+    });
+    assert.equal(isValidModelSlug(slashSlug), true);
+    assert.deepEqual(parseModelSlug(slashSlug), {
+      slug: slashSlug,
+      model: { providerID: "openrouter", id: "anthropic/model-x", variant: "high" },
+    });
+    assert.equal(isModelAllowed(slashSlug, ["openrouter/anthropic/model-x"]), true);
+    assert.equal(
+      isModelAllowed("openrouter/anthropic/model-x#low", ["openrouter/anthropic/model-x#high"]),
+      false,
+    );
+    const badSlugs = [
+      "p/m#",
+      "p/m#a#b",
+      "p /m",
+      "p/m\u0001",
+      " p/m",
+      "p/m ",
+      "   ",
+      "/p/m",
+      "p/m/",
+      "p//m",
+      "p/m#a/b",
+      "../p/m",
+      "p/m#low#x",
+    ];
+    for (const bad of badSlugs) {
+      assert.equal(isValidModelSlug(bad), false, `slug must reject ${JSON.stringify(bad)}`);
+      assert.throws(
+        () => parseModelSlug(bad),
+        (err) =>
+          err instanceof Error &&
+          !(err instanceof TypeError) &&
+          /Invalid model slug/.test(err.message),
+        `parseModelSlug must reject ${JSON.stringify(bad)}`,
+      );
+    }
+    for (const bad of [123, {}, [], true]) {
+      assert.equal(isValidModelSlug(bad), false);
+      assert.throws(
+        () => parseModelSlug(bad),
+        (err) =>
+          err instanceof Error &&
+          !(err instanceof TypeError) &&
+          /Invalid model slug/.test(err.message),
+      );
+    }
+    assert.throws(
+      () => parseModelSlug(undefined, 42),
+      (err) => err instanceof Error && !(err instanceof TypeError) && /default_model/.test(err.message),
+    );
+    const slashRc = path.join(tmpDir, "slash-config.json");
+    writeBridgeConfig(slashRc, { allowed_models: [slashSlug], default_model: slashSlug });
+    const slashLoaded = loadBridgeConfig(tmpDir, {
+      XDG_CONFIG_HOME: xdg,
+      OPENCODE_OFFLOAD_CONFIG_FILE: slashRc,
+    });
+    assert.equal(slashLoaded.status, "ok");
+    assert.deepEqual(slashLoaded.allowedModels, [slashSlug]);
+    assert.equal(slashLoaded.defaultModel, slashSlug);
+
+    /* unknown top-level keys, empty allowlist, invalid updated_at */
+    writeRaw(stateDir, { allowed_model: ["prov-a/model-a"] });
+    let loaded = loadBridgeConfig(stateDir, envFor());
+    assert.equal(loaded.status, "error");
+    assert.match(loaded.error, /unknown top-level config key/i);
+    assert.match(loaded.error, /allowed_model/);
+    const validWritePath = writeRaw(stateDir, { allowed_models: ["prov-a/model-a"] });
+    assert.throws(
+      () => writeBridgeConfig(validWritePath, { allowed_model: ["prov-a/model-a"] }),
+      /unknown top-level config key/i,
+    );
+    writeRaw(stateDir, { allowed_models: [] });
+    loaded = loadBridgeConfig(stateDir, envFor());
+    assert.equal(loaded.status, "error");
+    assert.match(loaded.error, /non-empty array/);
+    assert.throws(
+      () => writeBridgeConfig(path.join(tmpDir, "empty.json"), { allowed_models: [] }),
+      /non-empty array/,
+    );
+    writeRaw(stateDir, { updated_at: "not-a-date", allowed_models: ["prov-a/model-a"] });
+    loaded = loadBridgeConfig(stateDir, envFor());
+    assert.equal(loaded.status, "error");
+    assert.match(loaded.error, /updated_at/);
+
+    /* valid {} and routing-only remain unconfigured */
+    writeRaw(stateDir, {});
+    loaded = loadBridgeConfig(stateDir, envFor());
+    assert.equal(loaded.status, "ok");
+    assert.equal(loaded.configured, false);
+    assert.equal(loaded.defaultModel, null);
+    writeRaw(stateDir, { routing_instructions: "Route manually." });
+    loaded = loadBridgeConfig(stateDir, envFor());
+    assert.equal(loaded.status, "ok");
+    assert.equal(loaded.configured, false);
+    assert.equal(loaded.defaultModel, null);
+
+    /* owner 0644 accepted; world-writable rejected with safe path label */
+    const modeFile = writeRaw(stateDir, { allowed_models: ["prov-a/model-a"] });
+    fs.chmodSync(modeFile, 0o644);
+    assert.equal(loadBridgeConfig(stateDir, envFor()).status, "ok");
+    fs.chmodSync(modeFile, 0o666);
+    loaded = loadBridgeConfig(stateDir, envFor());
+    assert.equal(loaded.status, "error");
+    assert.match(loaded.error, /world-writable/);
+    fs.chmodSync(modeFile, 0o600);
+
+    /* OPENCODE_OFFLOAD_DEFAULT_MODEL strict validation + allowlist enforcement */
+    const envCfgDir = path.join(tmpDir, "state-env");
+    writeRaw(envCfgDir, { allowed_models: ["prov-a/model-a"] });
+    loaded = loadBridgeConfig(envCfgDir, envFor(envCfgDir, { OPENCODE_OFFLOAD_DEFAULT_MODEL: "bad slug" }));
+    assert.equal(loaded.status, "error");
+    assert.match(loaded.error, /OPENCODE_OFFLOAD_DEFAULT_MODEL/);
+    loaded = loadBridgeConfig(envCfgDir, envFor(envCfgDir, { OPENCODE_OFFLOAD_DEFAULT_MODEL: "prov-b/model-b" }));
+    assert.equal(loaded.status, "error");
+    assert.match(loaded.error, /not permitted by allowed_models/);
+    assert.equal(
+      resolveConfiguredDefaultModel(
+        envCfgDir,
+        envFor(envCfgDir, { OPENCODE_OFFLOAD_DEFAULT_MODEL: "prov-b/model-b" }),
+      ),
+      null,
+    );
+
+    withEnv(envCfgDir, { OPENCODE_OFFLOAD_DEFAULT_MODEL: "bad slug" });
+    const daemonBadEnv = new BridgeDaemon({
+      stateDir: envCfgDir,
+      defaultWorkspace: ws,
+      client: makeFake(),
+      clientMcpTransport: null,
+      buildFingerprint: "hard-badenv",
+    });
+    try {
+      const stRes = await daemonBadEnv.dispatchTool(
+        "opencode_status",
+        {},
+        { callerWorkspace: ws },
+      );
+      const stPayload = stRes.structuredContent;
+      assert.equal(stPayload.configured, false);
+      assert.equal(stPayload.default_model, null);
+      assert.match(String(stPayload.config_error ?? ""), /OPENCODE_OFFLOAD_DEFAULT_MODEL/);
+      assert.deepEqual(stPayload.allowed_models, []);
+      assert.equal(stPayload.routing_instructions, null);
+      const mdRes = await daemonBadEnv.dispatchTool(
+        "opencode_models",
+        {},
+        { callerWorkspace: ws },
+      );
+      const mdPayload = mdRes.structuredContent;
+      assert.equal(mdPayload.configured, false);
+      assert.equal(mdPayload.default_model, null);
+      assert.match(String(mdPayload.config_error ?? ""), /OPENCODE_OFFLOAD_DEFAULT_MODEL/);
+      assert.deepEqual(mdPayload.allowed_models, []);
+      assert.equal(mdPayload.routing_instructions, null);
+      await assert.rejects(
+        daemonBadEnv.dispatchTool(
+          "opencode_status",
+          { task_id: 123 },
+          { callerWorkspace: ws },
+        ),
+        /task_id must be a string/,
+      );
+    } finally {
+      await daemonBadEnv.shutdown().catch(() => {});
+    }
+
+    /* corrupt config: listModels fails closed in both include_all modes */
+    const corruptDir = path.join(tmpDir, "state-corrupt");
+    writeRaw(corruptDir, '{"allowed_models": ["prov-a/model-a"');
+    withEnv(corruptDir);
+    const tmCorrupt = new TaskManager(null, makeFake(), {
+      stateDir: corruptDir,
+      clientMcpTransport: null,
+      coldEmptyRetryMs: 1,
+    });
+    try {
+      const compact = await tmCorrupt.listModels({ include_all: false });
+      assert.deepEqual(compact.models, []);
+      assert.equal(compact.filtered_by_allowlist, false);
+      assert.equal(compact.total_catalog_count, 3);
+      assert.equal(compact.configured, false);
+      assert.equal(compact.default_model, null);
+      assert.deepEqual(compact.allowed_models, []);
+      assert.equal(compact.routing_instructions, null);
+      assert.match(String(compact.config_error ?? ""), /invalid JSON/);
+      const all = await tmCorrupt.listModels({ include_all: true });
+      assert.equal(all.models.length, 3);
+      assert.ok(
+        all.models.every((m) => m.allowed === false),
+        "every model must be allowed:false on config error",
+      );
+      assert.equal(all.filtered_by_allowlist, false);
+      assert.equal(all.total_catalog_count, 3);
+      assert.equal(all.configured, false);
+      assert.equal(all.default_model, null);
+      assert.deepEqual(all.allowed_models, []);
+      assert.equal(all.routing_instructions, null);
+      assert.match(String(all.config_error ?? ""), /invalid JSON/);
+    } finally {
+      await tmCorrupt.shutdown().catch(() => {});
+    }
+
+    /* warm-cache listModels reflects on-disk config edits immediately */
+    const liveDir = path.join(tmpDir, "state-live");
+    writeBridgeConfig(path.join(liveDir, "config.json"), {
+      allowed_models: ["prov-a/model-a#low"],
+      default_model: "prov-a/model-a#low",
+      routing_instructions: "Route A",
+    });
+    withEnv(liveDir);
+    const fakeLive = makeFake();
+    const tmLive = new TaskManager(null, fakeLive, {
+      stateDir: liveDir,
+      clientMcpTransport: null,
+      coldEmptyRetryMs: 1,
+    });
+    try {
+      const first = await tmLive.listModels({ refresh: true });
+      assert.equal(first.cached, false);
+      assert.deepEqual(first.models.map((m) => m.slug), ["prov-a/model-a"]);
+      assert.deepEqual(first.allowed_models, ["prov-a/model-a#low"]);
+      assert.equal(fakeLive.state.listCalls, 1);
+      writeBridgeConfig(path.join(liveDir, "config.json"), {
+        allowed_models: ["prov-b/model-b"],
+        default_model: "prov-b/model-b",
+        routing_instructions: "Route B",
+      });
+      const second = await tmLive.listModels();
+      assert.equal(second.cached, true);
+      assert.equal(fakeLive.state.listCalls, 1, "warm cache must not refetch");
+      assert.deepEqual(second.models.map((m) => m.slug), ["prov-b/model-b"]);
+      assert.deepEqual(second.allowed_models, ["prov-b/model-b"]);
+      assert.equal(second.default_model, "prov-b/model-b");
+      assert.equal(second.routing_instructions, "Route B");
+      writeRaw(liveDir, "{bad json");
+      const third = await tmLive.listModels();
+      assert.equal(third.cached, true);
+      assert.deepEqual(third.models, []);
+      assert.equal(third.filtered_by_allowlist, false);
+      assert.match(String(third.config_error ?? ""), /invalid JSON/);
+    } finally {
+      await tmLive.shutdown().catch(() => {});
+    }
+
+    /* raw home path never leaks in routing_instructions or config fs errors */
+    const fakeHome = mkTmp("oc-m32-home-");
+    try {
+      process.env.HOME = fakeHome;
+      const homeState = path.join(fakeHome, ".local", "state");
+      const homeCfg = path.join(homeState, "config.json");
+      writeBridgeConfig(homeCfg, {
+        allowed_models: ["prov-a/model-a"],
+        routing_instructions: `Use ${fakeHome}/models and ${fakeHome}/.config`,
+      });
+      withEnv(homeState);
+      const tmHome = new TaskManager(null, makeFake(), {
+        stateDir: homeState,
+        clientMcpTransport: null,
+        coldEmptyRetryMs: 1,
+      });
+      try {
+        const homeModels = await tmHome.listModels({ refresh: true });
+        const routing = String(homeModels.routing_instructions ?? "");
+        assert.ok(!routing.includes(fakeHome), `routing must not leak raw home: ${routing}`);
+        assert.ok(routing.includes("~"), `routing must use ~ placeholder: ${routing}`);
+      } finally {
+        await tmHome.shutdown().catch(() => {});
+      }
+      const homeDaemon = new BridgeDaemon({
+        stateDir: homeState,
+        defaultWorkspace: ws,
+        client: makeFake(),
+        clientMcpTransport: null,
+        buildFingerprint: "hard-home",
+      });
+      try {
+        const homeStatus = await homeDaemon.dispatchTool(
+          "opencode_status",
+          {},
+          { callerWorkspace: ws },
+        );
+        const routing = String(homeStatus.structuredContent?.routing_instructions ?? "");
+        assert.ok(!routing.includes(fakeHome), `status routing must not leak raw home: ${routing}`);
+        assert.ok(routing.includes("~"), `status routing must use ~ placeholder: ${routing}`);
+      } finally {
+        await homeDaemon.shutdown().catch(() => {});
+      }
+      fs.chmodSync(homeCfg, 0o666);
+      const homeErr = loadBridgeConfig(homeState, envFor(homeState));
+      assert.equal(homeErr.status, "error");
+      assert.match(homeErr.error, /world-writable/);
+      assert.ok(!homeErr.error.includes(fakeHome), `fs error must not leak raw home: ${homeErr.error}`);
+      assert.ok(homeErr.error.includes("~"), `fs error must use ~ path label: ${homeErr.error}`);
+      const symTarget = path.join(tmpDir, "home-symlink-target.json");
+      fs.writeFileSync(symTarget, "{}\n");
+      try {
+        fs.unlinkSync(homeCfg);
+      } catch {}
+      fs.symlinkSync(symTarget, homeCfg);
+      assert.throws(
+        () => writeBridgeConfig(homeCfg, { allowed_models: ["prov-a/model-a"] }),
+        (err) =>
+          err instanceof Error &&
+          /symlinked config/.test(err.message) &&
+          !err.message.includes(fakeHome) &&
+          err.message.includes("~"),
+      );
+
+      // Path-boundary redaction: HOME prefix must not rewrite a sibling path
+      // sharing the prefix, and a trailing slash in HOME must still normalize/match.
+      assert.equal(
+        redactSecrets(`${fakeHome}/models ${fakeHome} ${fakeHome}ice`, {
+          replaceHome: true,
+        }),
+        `~/models ~ ${fakeHome}ice`,
+      );
+      assert.equal(
+        redactSecrets(`x${fakeHome}/models`, { replaceHome: true }),
+        `x${fakeHome}/models`,
+      );
+      process.env.HOME = `${fakeHome}/`;
+      assert.equal(
+        formatConfigPathLabel(
+          path.join(fakeHome, ".config", "opencode-offload", "config.json"),
+        ),
+        "~/.config/opencode-offload/config.json",
+      );
+      assert.equal(
+        redactSecrets(`${fakeHome}/models ${fakeHome}ice`, { replaceHome: true }),
+        `~/models ${fakeHome}ice`,
+      );
+      // Root home must be skipped as a replacement target.
+      process.env.HOME = path.sep;
+      assert.equal(formatConfigPathLabel(path.join(fakeHome, ".config")), path.resolve(fakeHome, ".config"));
+      assert.equal(
+        redactSecrets(`keep ${fakeHome}/models`, { replaceHome: true }),
+        `keep ${fakeHome}/models`,
+      );
+    } finally {
+      if (savedEnv.HOME === undefined) delete process.env.HOME;
+      else process.env.HOME = savedEnv.HOME;
+      rmDir(fakeHome);
+    }
+  } finally {
+    for (const key of envKeys) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
+    rmDir(tmpDir);
+  }
+});
+
+test("m3-2 hardening: revoking a model blocks ask/steer/approval respond but allows reject/cancel", async () => {
+  const { writeBridgeConfig } = await import("../../../src/bridge/state-dir.ts");
+  const tmpDir = mkTmp("oc-m32-revoke-");
+  const stateDir = path.join(tmpDir, "state");
+  const ws = path.join(tmpDir, "ws");
+  const xdg = path.join(tmpDir, "xdg");
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.mkdirSync(ws, { recursive: true });
+  fs.mkdirSync(xdg, { recursive: true });
+  const envKeys = [
+    "OPENCODE_OFFLOAD_STATE_DIR",
+    "OPENCODE_OFFLOAD_CONFIG_FILE",
+    "OPENCODE_OFFLOAD_DEFAULT_MODEL",
+    "XDG_CONFIG_HOME",
+  ];
+  const savedEnv = {};
+  for (const key of envKeys) savedEnv[key] = process.env[key];
+  try {
+    process.env.XDG_CONFIG_HOME = xdg;
+    process.env.OPENCODE_OFFLOAD_STATE_DIR = stateDir;
+    delete process.env.OPENCODE_OFFLOAD_CONFIG_FILE;
+    delete process.env.OPENCODE_OFFLOAD_DEFAULT_MODEL;
+
+    const allowedSlug = "mock-provider/mock-model#low";
+    writeBridgeConfig(path.join(stateDir, "config.json"), {
+      allowed_models: [allowedSlug],
+    });
+
+    const future = new Date(Date.now() + 3600_000).toISOString();
+    const createdAt = new Date().toISOString();
+    const askTaskId = "oc-revoke-ask";
+    const steerTaskId = "oc-revoke-steer";
+    const permTaskId = "oc-revoke-perm";
+    const formTaskId = "oc-revoke-form";
+    const baseModel = { providerID: "mock-provider", id: "mock-model", variant: "low" };
+
+    writeTaskFixture(ws, askTaskId, "completed", {
+      session_id: "ses_revoke",
+      session_ids: ["ses_revoke"],
+      model_slug: allowedSlug,
+      model: baseModel,
+    });
+    writeTaskFixture(ws, steerTaskId, "running", {
+      session_id: "ses_revoke",
+      session_ids: ["ses_revoke"],
+      model_slug: allowedSlug,
+      model: baseModel,
+    });
+    const permEsc = {
+      kind: "permission",
+      id: "perm-revoke-1",
+      session_id: "ses_revoke",
+      action: "shell",
+      resources: ["echo hi"],
+      created_at: createdAt,
+      expires_at: future,
+    };
+    writeTaskFixture(ws, permTaskId, "needs_permission", {
+      session_id: "ses_revoke",
+      session_ids: ["ses_revoke"],
+      model_slug: allowedSlug,
+      model: baseModel,
+      pending_escalation: permEsc,
+      pending_escalations: [permEsc],
+    });
+    const formEsc = {
+      kind: "form",
+      id: "form-revoke-1",
+      session_id: "ses_revoke",
+      fields: [{ key: "q0", type: "text", label: "Answer" }],
+      created_at: createdAt,
+      expires_at: future,
+    };
+    writeTaskFixture(ws, formTaskId, "needs_input", {
+      session_id: "ses_revoke",
+      session_ids: ["ses_revoke"],
+      model_slug: allowedSlug,
+      model: baseModel,
+      pending_escalation: formEsc,
+      pending_escalations: [formEsc],
+    });
+
+    const state = {
+      prompts: 0,
+      listActiveCalls: 0,
+      replyPermissions: [],
+      cancelledForms: [],
+    };
+    const fake = {
+      state,
+      async listActive() {
+        state.listActiveCalls += 1;
+        return {};
+      },
+      async prompt() {
+        state.prompts += 1;
+        return {};
+      },
+      async forkSession() {
+        throw new Error("fork must not be called after model revoke");
+      },
+      async createSession() {
+        throw new Error("createSession must not be called after model revoke");
+      },
+      async replyPermission(sessionId, id, decision) {
+        state.replyPermissions.push([sessionId, id, decision]);
+      },
+      async cancelForm(sessionId, id, message) {
+        state.cancelledForms.push([sessionId, id, message]);
+      },
+      async replyForm() {
+        throw new Error("replyForm must not be called after model revoke");
+      },
+      async listModels() {
+        return [];
+      },
+      async interrupt() {},
+      async deleteSession() {},
+      async close() {},
+      async openEventStream() {
+        throw new Error("revoke test no monitor");
+      },
+    };
+    const tm = new TaskManager(ws, fake, { stateDir, clientMcpTransport: null });
+    try {
+      // Revoke the task's model on disk.
+      writeBridgeConfig(path.join(stateDir, "config.json"), {
+        allowed_models: ["other-provider/other-model"],
+      });
+
+      await assert.rejects(
+        tm.askQuestion(askTaskId, "still allowed?"),
+        (err) =>
+          err instanceof Error &&
+          /not allowed by allowed_models/.test(err.message) &&
+          /opencode-offload-configure/.test(err.message),
+      );
+      assert.equal(state.prompts, 0, "revoked ask must not prompt");
+
+      await assert.rejects(
+        tm.steerTask(steerTaskId, "keep going"),
+        (err) =>
+          err instanceof Error &&
+          /not allowed by allowed_models/.test(err.message) &&
+          /opencode-offload-configure/.test(err.message),
+      );
+      assert.equal(state.prompts, 0, "revoked steer must not prompt");
+      assert.equal(state.listActiveCalls, 0, "revoked steer must fail before active probe");
+
+      await assert.rejects(
+        tm.respondTask(permTaskId, { decision: "once" }),
+        (err) =>
+          err instanceof Error &&
+          /not allowed by allowed_models/.test(err.message) &&
+          /opencode-offload-configure/.test(err.message),
+      );
+      assert.deepEqual(state.replyPermissions, [], "revoked approval must not reply permission");
+
+      await assert.rejects(
+        tm.respondTask(formTaskId, { answer: "yes" }),
+        (err) =>
+          err instanceof Error &&
+          /not allowed by allowed_models/.test(err.message) &&
+          /opencode-offload-configure/.test(err.message),
+      );
+      assert.deepEqual(state.cancelledForms, [], "revoked form answer must not reply/cancel");
+
+      // Reject and cancel remain allowed even with the model revoked.
+      const rejected = await tm.respondTask(permTaskId, { decision: "reject" });
+      assert.ok(rejected && typeof rejected === "object");
+      assert.deepEqual(state.replyPermissions, [["ses_revoke", "perm-revoke-1", "reject"]]);
+
+      const cancelled = await tm.respondTask(formTaskId, { cancel_message: "cancelled by orchestrator" });
+      assert.ok(cancelled && typeof cancelled === "object");
+      assert.deepEqual(state.cancelledForms, [
+        ["ses_revoke", "form-revoke-1", "cancelled by orchestrator"],
+      ]);
+    } finally {
+      await tm.shutdown().catch(() => {});
+    }
+  } finally {
+    for (const key of envKeys) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
+    rmDir(tmpDir);
+  }
+});
+
+test("BLOCKER2 respondTask allowlist exemption is narrowed to pure native reject/cancel (no steer/widen bypass)", async () => {
+  const { writeBridgeConfig } = await import("../../../src/bridge/state-dir.ts");
+  const tmpDir = mkTmp("oc-m32-respond-bypass-");
+  const stateDir = path.join(tmpDir, "state");
+  const ws = path.join(tmpDir, "ws");
+  const xdg = path.join(tmpDir, "xdg");
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.mkdirSync(ws, { recursive: true });
+  fs.mkdirSync(xdg, { recursive: true });
+  const envKeys = [
+    "OPENCODE_OFFLOAD_STATE_DIR",
+    "OPENCODE_OFFLOAD_CONFIG_FILE",
+    "OPENCODE_OFFLOAD_DEFAULT_MODEL",
+    "XDG_CONFIG_HOME",
+  ];
+  const savedEnv = {};
+  for (const key of envKeys) savedEnv[key] = process.env[key];
+  try {
+    process.env.XDG_CONFIG_HOME = xdg;
+    process.env.OPENCODE_OFFLOAD_STATE_DIR = stateDir;
+    delete process.env.OPENCODE_OFFLOAD_CONFIG_FILE;
+    delete process.env.OPENCODE_OFFLOAD_DEFAULT_MODEL;
+
+    const allowedSlug = "mock-provider/mock-model#low";
+    const cfgPath = path.join(stateDir, "config.json");
+    writeBridgeConfig(cfgPath, { allowed_models: [allowedSlug] });
+
+    const future = new Date(Date.now() + 3600_000).toISOString();
+    const createdAt = new Date().toISOString();
+    const baseModel = { providerID: "mock-provider", id: "mock-model", variant: "low" };
+    const permTaskId = "oc-bypass-perm";
+    const formTaskId = "oc-bypass-form";
+    const ticketTaskId = "oc-bypass-ticket";
+    const permEsc = {
+      kind: "permission",
+      id: "perm-bypass-1",
+      session_id: "ses_bypass",
+      action: "shell",
+      resources: ["echo hi"],
+      created_at: createdAt,
+      expires_at: future,
+    };
+    const formEsc = {
+      kind: "form",
+      id: "form-bypass-1",
+      session_id: "ses_bypass",
+      fields: [{ key: "q0", type: "text", label: "Answer" }],
+      created_at: createdAt,
+      expires_at: future,
+    };
+    const ticketEsc = {
+      kind: "ticket",
+      id: "tkt-bypass-1",
+      session_id: "ses_bypass",
+      question: "Need input?",
+      created_at: createdAt,
+      expires_at: future,
+      untrusted: true,
+    };
+    writeTaskFixture(ws, permTaskId, "needs_permission", {
+      session_id: "ses_bypass",
+      session_ids: ["ses_bypass"],
+      model_slug: allowedSlug,
+      model: baseModel,
+      pending_escalation: permEsc,
+      pending_escalations: [permEsc],
+    });
+    writeTaskFixture(ws, formTaskId, "needs_input", {
+      session_id: "ses_bypass",
+      session_ids: ["ses_bypass"],
+      model_slug: allowedSlug,
+      model: baseModel,
+      pending_escalation: formEsc,
+      pending_escalations: [formEsc],
+    });
+    writeTaskFixture(ws, ticketTaskId, "needs_input", {
+      session_id: "ses_bypass",
+      session_ids: ["ses_bypass"],
+      model_slug: allowedSlug,
+      model: baseModel,
+      pending_escalation: ticketEsc,
+      pending_escalations: [ticketEsc],
+    });
+
+    const state = {
+      prompts: 0,
+      injectSynthetics: 0,
+      replyPermissions: [],
+      cancelledForms: [],
+    };
+    const fake = {
+      async listActive() {
+        return {};
+      },
+      async prompt() {
+        state.prompts += 1;
+        return {};
+      },
+      async injectSynthetic() {
+        state.injectSynthetics += 1;
+      },
+      async replyPermission(...args) {
+        state.replyPermissions.push(args);
+      },
+      async cancelForm(...args) {
+        state.cancelledForms.push(args);
+      },
+      async replyForm() {
+        throw new Error("replyForm must not be called");
+      },
+      async listModels() {
+        return [];
+      },
+      async interrupt() {},
+      async deleteSession() {},
+      async close() {},
+      async openEventStream() {
+        throw new Error("bypass test no monitor");
+      },
+    };
+    const tm = new TaskManager(ws, fake, { stateDir, clientMcpTransport: null });
+    const expectRevoked = (promise) =>
+      assert.rejects(
+        promise,
+        (err) =>
+          err instanceof Error &&
+          /not allowed by allowed_models/.test(err.message) &&
+          /opencode-offload-configure/.test(err.message),
+      );
+    try {
+      // Revoke the task model on disk.
+      writeBridgeConfig(cfgPath, { allowed_models: ["other-provider/other-model"] });
+
+      // Permission reject + steer_message must NOT take the native reject
+      // exemption (both loud and silent steer paths).
+      await expectRevoked(
+        tm.respondTask(permTaskId, {
+          decision: "reject",
+          steer_message: "steer after reject",
+        }),
+      );
+      await expectRevoked(
+        tm.respondTask(permTaskId, {
+          decision: "reject",
+          steer_message: "silent steer after reject",
+          silent: true,
+        }),
+      );
+      assert.deepEqual(state.replyPermissions, [], "bypass reject must not replyPermission");
+      assert.equal(state.prompts, 0, "bypass reject+steer must not prompt");
+      assert.equal(state.injectSynthetics, 0, "silent bypass reject+steer must not injectSynthetic");
+
+      // Form cancel + steer_message must NOT take the native cancel exemption.
+      await expectRevoked(
+        tm.respondTask(formTaskId, {
+          cancel_message: "cancel form",
+          steer_message: "keep going anyway",
+        }),
+      );
+      assert.deepEqual(state.cancelledForms, [], "bypass form cancel must not cancelForm");
+      assert.equal(state.prompts, 0, "bypass form cancel+steer must not prompt");
+      assert.equal(state.injectSynthetics, 0);
+
+      // Pending Tier A ticket cancel must fail closed when the model is revoked.
+      await expectRevoked(
+        tm.respondTask(ticketTaskId, { cancel_message: "close the ticket" }),
+      );
+      assert.equal(state.prompts, 0, "revoked ticket cancel must not prompt");
+      assert.equal(state.injectSynthetics, 0);
+      assert.deepEqual(state.cancelledForms, []);
+
+      // Corrupt config also fails closed for every bypass variant.
+      fs.writeFileSync(cfgPath, '{"allowed_models": ["broken"', { mode: 0o600 });
+      await assert.rejects(
+        tm.respondTask(permTaskId, { decision: "reject", steer_message: "steer" }),
+        /invalid bridge config/,
+      );
+      await assert.rejects(
+        tm.respondTask(formTaskId, { cancel_message: "cancel", steer_message: "steer" }),
+        /invalid bridge config/,
+      );
+      await assert.rejects(
+        tm.respondTask(ticketTaskId, { cancel_message: "close ticket" }),
+        /invalid bridge config/,
+      );
+      assert.deepEqual(state.replyPermissions, []);
+      assert.deepEqual(state.cancelledForms, []);
+      assert.equal(state.prompts, 0);
+      assert.equal(state.injectSynthetics, 0);
+    } finally {
+      await tm.shutdown().catch(() => {});
+    }
+  } finally {
+    for (const key of envKeys) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
+    rmDir(tmpDir);
+  }
+});
+
+test("BLOCKER1 production shim daemon with PLUGIN_DATA + XDG_CONFIG_HOME advertises and live-loads ~/.config/opencode-offload/config.json", async () => {
+  const { formatConfigPathLabel, writeBridgeConfig } = await import(
+    "../../../src/bridge/state-dir.ts"
+  );
+  const pluginData = mkTmp("oc-m32-plugin-data-");
+  const xdgConfigHome = mkTmp("oc-m32-xdg-config-");
+  const xdgStateHome = mkTmp("oc-m32-xdg-state-");
+  const workspace = mkTmp("oc-m32-ws-");
+  let client = null;
+  try {
+    const workspaceReal = initGitRepo(workspace);
+    client = spawnShim(srcEntry, {
+      cwd: workspaceReal,
+      extraEnv: {
+        PLUGIN_DATA: pluginData,
+        XDG_CONFIG_HOME: xdgConfigHome,
+        XDG_STATE_HOME: xdgStateHome,
+        OPENCODE_OFFLOAD_STATE_DIR: undefined,
+      },
+    });
+    const expectedConfigPath = path.resolve(
+      xdgConfigHome,
+      "opencode-offload",
+      "config.json",
+    );
+    const expectedConfigLabel = formatConfigPathLabel(expectedConfigPath);
+    const pluginDataConfigPath = path.resolve(pluginData, "config.json");
+    const pluginDataConfigLabel = formatConfigPathLabel(pluginDataConfigPath);
+
+    // (a) Unconfigured: configured:false and config_path advertises the XDG
+    // config path, NOT PLUGIN_DATA/config.json.
+    const statusBefore = await client.callTool("opencode_status", {});
+    assert.equal(statusBefore.payload.configured, false);
+    assert.equal(statusBefore.payload.config_path, expectedConfigLabel);
+    assert.notEqual(statusBefore.payload.config_path, pluginDataConfigLabel);
+    assert.match(String(statusBefore.payload.setup_hint ?? ""), /opencode-offload-configure/);
+    const modelsBefore = await client.callTool("opencode_models", { refresh: true });
+    assert.equal(modelsBefore.payload.configured, false);
+    assert.equal(modelsBefore.payload.config_path, expectedConfigLabel);
+    assert.notEqual(modelsBefore.payload.config_path, pluginDataConfigLabel);
+
+    // (b) Writing allowed_models + routing_instructions to the XDG config path
+    // takes effect immediately on the running daemon (no restart).
+    writeBridgeConfig(expectedConfigPath, {
+      allowed_models: ["mock-provider/mock-model#low"],
+      routing_instructions: "Route mock work to mock-provider/mock-model#low.",
+    });
+    const statusAfter = await client.callTool("opencode_status", {});
+    assert.equal(statusAfter.payload.configured, true);
+    assert.equal(statusAfter.payload.config_path, expectedConfigLabel);
+    assert.equal(statusAfter.payload.daemon_pid, statusBefore.payload.daemon_pid);
+    assert.deepEqual(statusAfter.payload.allowed_models, ["mock-provider/mock-model#low"]);
+    assert.match(String(statusAfter.payload.routing_instructions ?? ""), /mock-provider\/mock-model/);
+    assert.equal(statusAfter.payload.setup_hint, undefined);
+
+    const modelsAfter = await client.callTool("opencode_models", { refresh: true });
+    assert.equal(modelsAfter.payload.configured, true);
+    assert.equal(modelsAfter.payload.config_path, expectedConfigLabel);
+    assert.equal(modelsAfter.payload.filtered_by_allowlist, true);
+    assert.deepEqual(modelsAfter.payload.allowed_models, ["mock-provider/mock-model#low"]);
+    assert.match(String(modelsAfter.payload.routing_instructions ?? ""), /mock-provider\/mock-model/);
+
+    // opencode_start rejects a disallowed model fail-closed.
+    const startRes = await client.request("tools/call", {
+      name: "opencode_start",
+      arguments: {
+        goal: "disallowed model probe",
+        isolation: "readonly",
+        workspace: workspaceReal,
+        model: "other-provider/other-model",
+        task_id: "ocm32xdgdisallowed",
+      },
+    });
+    assert.equal(startRes.error, undefined, `disallowed start must be a tool error, not JSON-RPC error: ${JSON.stringify(startRes)}`);
+    assert.equal(startRes.result?.isError, true, `disallowed start must set result.isError: ${JSON.stringify(startRes)}`);
+    const startText = String(startRes.result?.content?.[0]?.text ?? "");
+    assert.match(startText, /not allowed by allowed_models/);
+    assert.match(startText, /opencode-offload-configure/);
+  } finally {
+    if (client) await client.close().catch(() => {});
+    await shutdownDaemon(pluginData).catch(() => {});
+    rmDir(pluginData);
+    rmDir(xdgConfigHome);
+    rmDir(xdgStateHome);
+    rmDir(workspace);
   }
 });
 
 test("cleanup: zero leaked /tmp/oc-m32-* directories and zero surviving daemon PIDs", async () => {
   // Give any async daemon-shutdown stragglers a beat, then assert.
   await sleep(250);
+  if (isolatedConfigHome) {
+    rmDir(isolatedConfigHome);
+    isolatedConfigHome = null;
+  }
   const leaked = fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith("oc-m32-"));
   assert.deepEqual(leaked, [], `leaked temp dirs: ${leaked.join(", ")}`);
   assert.deepEqual(createdDirs, [], "all tracked temp dirs must have been removed");

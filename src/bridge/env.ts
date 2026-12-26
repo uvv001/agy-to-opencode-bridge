@@ -1,4 +1,5 @@
 import os from "node:os";
+import path from "node:path";
 
 /**
  * Matches credential-bearing field names/labels/titles in OpenCode forms so
@@ -101,9 +102,16 @@ function redactString(input: string, replaceHome: boolean): string {
     }
   }
   if (replaceHome) {
-    const home = os.homedir();
-    if (home) {
-      out = out.replace(new RegExp(escapeRegExp(home), "g"), "<HOME>");
+    const rawHome = os.homedir();
+    const home = rawHome ? path.resolve(rawHome) : "";
+    if (home && home !== path.sep) {
+      // Anchor at path/delimiter boundaries so a HOME prefix never rewrites
+      // a sibling path that merely shares the same prefix.
+      const homeRe = new RegExp(
+        `(?<![A-Za-z0-9._-])${escapeRegExp(home)}(?![A-Za-z0-9._-])`,
+        "g",
+      );
+      out = out.replace(homeRe, "~");
     }
   }
   return out;

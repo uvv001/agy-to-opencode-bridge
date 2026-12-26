@@ -10,7 +10,7 @@ import {
 } from "./task-manager.ts";
 
 export const SERVER_NAME = "opencode-offload";
-export const SERVER_VERSION = "0.1.4";
+export const SERVER_VERSION = "0.1.5";
 export const DEFAULT_PROTOCOL_VERSION = "2025-11-25";
 export const POLL_MAX_WAIT_MS = 45000;
 export const STEER_MAX_CHARS = 1500;
@@ -105,7 +105,7 @@ export const START_TASK_PROPERTIES = {
   model: {
     type: "string",
     description:
-      "Model slug in provider/model[#variant] format (discover live slugs via opencode_models). Required unless OPENCODE_OFFLOAD_DEFAULT_MODEL or ~/.config/opencode-offload/config.json default_model is configured.",
+      "Model slug in provider/model[#variant] format (discover live slugs via opencode_models, including include_all:true with allowed flags). Must satisfy allowed_models from ~/.config/opencode-offload/config.json when configured; defaults to default_model when omitted. When unconfigured, activate the opencode-offload-configure skill to configure allowed models and routing rules.",
   },
   base_ref: {
     type: "string",
@@ -543,7 +543,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: "opencode_models",
     description:
-      "Discover the live OpenCode model catalog (cached with bounded TTL; refresh:true bypasses) with safe fields only (slug/provider/id/name/family/review_family/paid/cost/context+output limits/variants/status/enabled; headers/settings/credentials never exposed) plus passively observed per-provider health distinguishing 429 cooldown from 401 auth errors.",
+      "Discover the live OpenCode model catalog (cached with bounded TTL; refresh:true bypasses) with safe fields only (slug/provider/id/name/family/review_family/paid/cost/context+output limits/variants/status/enabled/allowed; headers/settings/credentials never exposed), configured allowlist policy (configured/config_path/default_model/allowed_models/redacted routing_instructions, or setup_hint/config_error), and passively observed per-provider health distinguishing 429 cooldown from 401 auth errors. Filters to allowed_models by default; pass include_all:true for the full catalog annotated with allowed flags.",
     inputSchema: {
       type: "object",
       properties: {
@@ -551,6 +551,12 @@ export const TOOL_DEFINITIONS = [
           type: "boolean",
           default: false,
           description: "When true, bypass the cached catalog and query GET /api/model live.",
+        },
+        include_all: {
+          type: "boolean",
+          default: false,
+          description:
+            "When true, return the full live catalog annotated with per-model allowed flags instead of filtering to allowed_models.",
         },
       },
       additionalProperties: false,

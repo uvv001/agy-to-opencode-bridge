@@ -593,7 +593,7 @@ export function resolveTestModel(): ModelRef {
     throw new Error(`Invalid test model format "${override}"; expected providerID/modelID[#variant]`);
   }
   throw new Error(
-    `No OpenCode test model configured. Set OPENCODE_E2E_MODEL="provider/model[#variant]" (or run "pnpm run configure") before running live OpenCode compatibility tests.`,
+    `No OpenCode test model configured. Set OPENCODE_E2E_MODEL="provider/model[#variant]" (or configure ~/.config/opencode-offload/config.json via the "opencode-offload-configure" skill) before running live OpenCode compatibility tests.`,
   );
 }
 

@@ -4,7 +4,7 @@ import { redactSecrets } from "./env.ts";
 import type { OpenCodeClient } from "./opencode.ts";
 
 export const AGY_BRIDGE_MCP_NAME = "agy-bridge";
-export const CLIENT_MCP_SERVER_VERSION = "0.1.4";
+export const CLIENT_MCP_SERVER_VERSION = "0.1.5";
 export const CLIENT_MCP_DEFAULT_PROTOCOL_VERSION = "2025-11-25";
 export const CLIENT_MCP_BLACKBOARD_KEY_PATTERN = "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$";
 export const CLIENT_MCP_CHECKPOINT_NAME_PATTERN = "^[a-z0-9][a-z0-9._-]{0,63}$";

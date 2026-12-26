@@ -46,6 +46,8 @@ function makeTempDir(prefix: string): string {
 
 function isolateUnitServiceEnv(): () => void {
   const previous = process.env.XDG_STATE_HOME;
+  const previousXdgConfigHome = process.env.XDG_CONFIG_HOME;
+  const previousConfigFile = process.env.OPENCODE_OFFLOAD_CONFIG_FILE;
   const isolated = makeTempDir("oc-m33-xdg-");
   const serviceDir = path.join(isolated, "opencode");
   fs.mkdirSync(serviceDir, { recursive: true });
@@ -60,10 +62,17 @@ function isolateUnitServiceEnv(): () => void {
     }),
     "utf8",
   );
+  const isolatedConfigHome = makeTempDir("oc-m33-xdg-config-");
   process.env.XDG_STATE_HOME = isolated;
+  process.env.XDG_CONFIG_HOME = isolatedConfigHome;
+  delete process.env.OPENCODE_OFFLOAD_CONFIG_FILE;
   return () => {
     if (previous === undefined) delete process.env.XDG_STATE_HOME;
     else process.env.XDG_STATE_HOME = previous;
+    if (previousXdgConfigHome === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = previousXdgConfigHome;
+    if (previousConfigFile === undefined) delete process.env.OPENCODE_OFFLOAD_CONFIG_FILE;
+    else process.env.OPENCODE_OFFLOAD_CONFIG_FILE = previousConfigFile;
   };
 }
 
@@ -2184,8 +2193,7 @@ async function liveSuite(): Promise<void> {
 
 async function main(): Promise<void> {
   const ocBefore = new Set(listOcTmpLeaks());
-  let restoreEnv: (() => void) | null = null;
-  if (UNIT_ONLY) restoreEnv = isolateUnitServiceEnv();
+  let restoreEnv: (() => void) | null = isolateUnitServiceEnv();
   const prevDefaultModel = process.env.OPENCODE_OFFLOAD_DEFAULT_MODEL;
   process.env.OPENCODE_OFFLOAD_DEFAULT_MODEL = "mock-provider/mock-model#low";
   const restoreDefaultModel = () => {
