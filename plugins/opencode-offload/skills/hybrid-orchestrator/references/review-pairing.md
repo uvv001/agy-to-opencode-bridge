@@ -46,7 +46,7 @@ Use `opencode_models().models[].review_family` so no two consecutive stages shar
 
 | Implementation Author (`review_family`) | OpenCode Pass-1 Reviewer (`review_family`) | Antigravity Pass-2 Sign-Off |
 | --- | --- | --- |
-| Any non-Claude, non-Gemini family (`muse`, `deepseek`, `qwen`, `glm`, `moonshot`, `openai`, `xai`, `other`) | Any **different** healthy `review_family` from the user's configured `opencode_models` catalog (or configured `review_model`) | Top-tier Antigravity model (e.g., `gemini-4-neon-high` or `claude-opus-5-5-high`) |
+| Any non-Claude, non-Gemini family (`muse`, `deepseek`, `qwen`, `glm`, `moonshot`, `openai`, `xai`, `other`) | Any **different** healthy `review_family` from the user's configured `allowed_models` / `opencode_models` catalog (per `routing_instructions`) | Top-tier Antigravity model (e.g., `gemini-4-neon-high` or `claude-opus-5-5-high`) |
 | `claude` (OpenCode) | Different healthy non-`claude` family from `opencode_models` | `gemini-4-neon-high` (avoid same-family Claude Pass-2) |
 | `gemini` (OpenCode) | Different healthy non-`gemini` family from `opencode_models` | `claude-opus-5-5-high` (fail over to `gemini-4-neon-high` only if 3P pool is `0%`) |
 

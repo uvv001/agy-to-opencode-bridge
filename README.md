@@ -78,10 +78,12 @@ to configure `opencode-offload` or invoke a bridge tool:
   `allowed_models`, `default_model`, and plain-English `routing_instructions`,
   and writes `~/.config/opencode-offload/config.json` (mode `0600`) only after
   you confirm.
-- When `allowed_models` is set, the bridge enforces it fail-closed on every task
-  dispatch (`opencode_run`, `opencode_start`, `opencode_continue`). Base
-  `provider/model` entries allow any valid `#variant`; pinned
-  `provider/model#variant` entries restrict the effort level too.
+- When `allowed_models` is set, the bridge enforces it fail-closed across task
+  dispatch and interaction (`opencode_run`, `opencode_start`, `opencode_continue`,
+  `opencode_ask`, `opencode_steer`, and non-reject/non-cancel `opencode_respond`
+  / `opencode_reply_await`). Base `provider/model` entries allow any valid
+  `#variant`; pinned `provider/model#variant` entries restrict the effort level
+  too.
 - `OPENCODE_OFFLOAD_DEFAULT_MODEL` and `OPENCODE_OFFLOAD_CONFIG_FILE` remain
   supported for headless/scripted overrides.
 

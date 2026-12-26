@@ -69,12 +69,13 @@ Then call `opencode_models({ refresh: false })` and confirm `configured: true`, 
 
 | Field | Rules |
 | --- | --- |
-| `allowed_models` | Optional array (1..64) of `provider/model` (permits any valid `#variant`) or `provider/model#variant` (pins exact effort). Hard-enforced fail-closed on `opencode_run`, `opencode_start`, and `opencode_continue`. |
+| `allowed_models` | Optional array (1..64) of `provider/model` (permits any valid `#variant`) or `provider/model#variant` (pins exact effort). Hard-enforced fail-closed on `opencode_run`, `opencode_start`, `opencode_continue`, `opencode_ask`, `opencode_steer`, and non-reject/non-cancel `opencode_respond` / `opencode_reply_await`. |
 | `default_model` | Optional `provider/model[#variant]` used when `model` is omitted (defaults to `allowed_models[0]`; must satisfy `allowed_models` when set). |
-| `routing_instructions` | Optional plain-English string (`<= 2000` chars, zero secrets), surfaced verbatim in `opencode_models` and `opencode_status`. |
+| `routing_instructions` | Optional plain-English string (`<= 2000` chars, zero secrets), secret- and home-path-redacted when surfaced in `opencode_models` and `opencode_status`. |
 | `updated_at` | Optional ISO-8601 timestamp. |
 
 **Precedence & safety:**
-- Resolution order: explicit `model` arg > `OPENCODE_OFFLOAD_DEFAULT_MODEL` > `OPENCODE_OFFLOAD_CONFIG_FILE` > `<stateDir>/config.json` > `~/.config/opencode-offload/config.json` (skipped when `OPENCODE_OFFLOAD_STATE_DIR` is set for isolated tests).
+- Model override order: explicit `model` arg > `OPENCODE_OFFLOAD_DEFAULT_MODEL` (still validated against `allowed_models`) > `config.json` `default_model` > `allowed_models[0]`.
+- Config file lookup order: `OPENCODE_OFFLOAD_CONFIG_FILE` > `<stateDir>/config.json` > `~/.config/opencode-offload/config.json` (XDG fallback skipped when `OPENCODE_OFFLOAD_STATE_DIR` is set for isolated tests).
 - A corrupt, symlinked, or schema-invalid `config.json` fails closed on task dispatch instead of silently dropping `allowed_models`.
 - Never store API keys, tokens, or passwords in `config.json`.

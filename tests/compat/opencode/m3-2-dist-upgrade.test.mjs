@@ -2826,7 +2826,6 @@ test("m3-2 hardening: fail-closed config schema, strict slugs, env default valid
     isModelAllowed,
     isValidModelSlug,
     loadBridgeConfig,
-    MAX_CONFIG_BYTES,
     resolveConfiguredDefaultModel,
     splitModelSlug,
     writeBridgeConfig,
