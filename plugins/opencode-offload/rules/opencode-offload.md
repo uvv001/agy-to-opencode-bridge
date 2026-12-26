@@ -9,3 +9,4 @@ description: Use the OpenCode Offload Bridge tools for delegated coding tasks in
 4. Never paste secrets into escalation answers.
 5. Land only after review via explicit `git merge`/`cherry-pick` or `opencode_land(dry_run: false)`.
 6. Own architecture, stage specifications, and final security sign-offs directly in Antigravity; offload bounded implementation, tests, probes, and Pass-1 reviews to OpenCode.
+7. If `opencode_status` or `opencode_models` reports `configured: false` (or a task rejects as unconfigured / outside `allowed_models`), activate the `opencode-offload-configure` skill to configure `~/.config/opencode-offload/config.json` with explicit user approval instead of guessing a model.

@@ -3,9 +3,9 @@ name: opencode-offload
 description: Delegate coding, refactoring, or read-only research tasks to local OpenCode via isolated sibling git worktrees and zero-polling reactive wakeups.
 ---
 
-# OpenCode Offload Playbook (v0.1.4)
+# OpenCode Offload Playbook (v0.1.5)
 
-Use `opencode_run` (or `opencode_start` + `opencode_await`/`opencode_poll`) to offload self-contained implementation or exploration tasks to OpenCode while keeping your main checkout clean. For multi-step dual-quota routing, Orchestrator Ownership boundaries, and two-tier cross-family review pairing, use [`hybrid-orchestrator`](../hybrid-orchestrator/SKILL.md).
+Use `opencode_run` (or `opencode_start` + `opencode_await`/`opencode_poll`) to offload self-contained implementation or exploration tasks to OpenCode while keeping your main checkout clean. For multi-step dual-quota routing, Orchestrator Ownership boundaries, and two-tier cross-family review pairing, use [`hybrid-orchestrator`](../hybrid-orchestrator/SKILL.md). For first-time setup or updating allowed models and routing rules, use [`opencode-offload-configure`](../opencode-offload-configure/SKILL.md).
 
 ## 0. Tool Surface (16 tools) & Eager/Lazy Set
 
@@ -32,7 +32,7 @@ Call `opencode_run` (runs in background and wakes automatically on escalation, s
   - `goal`: Crisp targets, reasons, and acceptance criteria.
   - `context_files`: Specific file paths for the worker to inspect first.
   - `invariants`: Constraints preserved across compaction in `task.contract`.
-  - `model`: `provider/model[#variant]` discovered live via `opencode_models({ refresh? })`. Optional only when `default_model` is configured (`~/.config/opencode-offload/config.json` via `pnpm run configure`, or `OPENCODE_OFFLOAD_DEFAULT_MODEL`). On first use when `default_model` is `null` and the user has not named a model, call `opencode_models({ refresh: true })` and ask the user which model(s) they want to use before dispatching work.
+  - `model`: `provider/model[#variant]` discovered live via `opencode_models({ refresh? })`. When `allowed_models` is configured in `~/.config/opencode-offload/config.json`, the bridge enforces it fail-closed and defaults omitted `model` to `default_model` (or `allowed_models[0]`). When unconfigured (`configured: false`), activate [`opencode-offload-configure`](../opencode-offload-configure/SKILL.md) before dispatching work.
   - `allow_shell` / `allow_manifests`: Leave `false` unless explicitly approved; `shell` and manifest edits (`package.json`, `Makefile`, etc.) escalate by default.
   - `allowed_shell_prefixes`: Optional pre-authorized shell prefixes (`worktree` only; rejected in `readonly`). Compiles to exact + space-wildcard pairs with post-allow hardening against chaining, redirection, expansion, `--`, code-exec flags, destructive commands, and forbidden globs. *Residual:* literal `*` and `?` in trailing arguments cannot be escaped in the wildcard matcher.
   - `mode` + `verification`: `implement`/`fix` **require** `verification: { commands: [{ argv: string[] }], timeout_seconds? }` (1..16 commands, anchored bare-binary allowlist, bridge-executed with `shell: false` in `bwrap` or honest `non-userns-fallback` before committing). Unsafe commands reject preflight (`status: "rejected"`). Worker self-reports are never trusted.
@@ -50,7 +50,7 @@ When `opencode_run` wakes with:
 ## 3. Inspecting Results, `opencode_ask`, `opencode_models` & Landing
 
 - **`opencode_ask({ task_id, question })`** (lazy foreground, `<=30 s` deadline): Queries a worker's warm session on a disposable read-only fork (with pre-prompt `PATCH` permissions denying `edit`/`write`/`patch`/`apply_patch`/`shell`/`bash`/`subagent`/`task`/`question`/`execute`/`agy-bridge_*` + default `*` deny, or `fresh-readonly-fallback`). Hard-truncates redacted replies at `<=900` chars (`[truncated]`), always interrupts before archiving/deleting in `finally`, leaves primary history untouched, and frames output as untrusted data.
-- **`opencode_models({ refresh? })`** (lazy foreground): Returns cached/live OpenCode catalog projected strictly onto safe public fields (stripping internal headers/credentials), normalized `review_family` tags, and workspace-scoped passive `provider_health` distinguishing `429` cooldowns (`provider.free-limit`, `provider.quota`, `provider.go-active`) from `401` auth errors (`provider.auth`).
+- **`opencode_models({ refresh?, include_all? })`** (lazy foreground): Returns cached/live OpenCode catalog projected strictly onto safe public fields (stripping internal headers/credentials), normalized `review_family` tags, configured `allowed_models` / `default_model` / `routing_instructions` (filtering to allowed models unless `include_all: true`, or returning `configured: false` + `setup_hint` when unconfigured), and workspace-scoped passive `provider_health` distinguishing `429` cooldowns (`provider.free-limit`, `provider.quota`, `provider.go-active`) from `401` auth errors (`provider.auth`).
 - **Artifacts:** Read via `opencode_read_artifact` (`kind: "receipt" | "patch" | "output" | "events" | "verify" | "live_status"`) or MCP `resources/read`. The daemon writes redacted `live-status.md` (`0600`) every 60 s and on transitions.
 - **Explicit Landing (`opencode_land`):** Never auto-merge. Preview with `{ task_id, strategy: "squash" | "ff" | "merge" | "cherry-pick", dry_run: true }` (default), then execute with `dry_run: false` only after review and passing verification. Failed verification withholds the commit and refuses landing.
 

@@ -1,4 +1,4 @@
-# Antigravity → OpenCode Offload Bridge (`v0.1.4`)
+# Antigravity → OpenCode Offload Bridge (`v0.1.5`)
 
 A local MCP bridge and Antigravity plugin (`opencode-offload`) that lets
 Google Antigravity CLI (`agy`) orchestrate and offload coding, refactoring,
@@ -35,8 +35,8 @@ burn while keeping Antigravity in control of planning, review, and landing.
 - **Rich worker interaction:** 16 MCP tools (5 eager + 11 lazy), 7 redacted MCP
   resource templates, reverse-WebSocket `agy-bridge` callbacks (blackboard,
   checkpoints, non-blocking orchestrator ask-tickets), disposable warm-fork
-  `opencode_ask`, live safe-field `opencode_models`, and 2 bundled skills
-  (`opencode-offload`, `hybrid-orchestrator`).
+  `opencode_ask`, live safe-field `opencode_models`, and 3 bundled skills
+  (`opencode-offload`, `opencode-offload-configure`, `hybrid-orchestrator`).
 
 ## Requirements
 
@@ -51,8 +51,8 @@ burn while keeping Antigravity in control of planning, review, and landing.
 
 ## Quick Install, Configure & Upgrade
 
-Build, validate, install the plugin globally, and optionally configure your
-default OpenCode model(s) interactively:
+Build, validate, and install the plugin globally so it is available across all
+Antigravity workspaces:
 
 ```sh
 pnpm install
@@ -60,30 +60,30 @@ pnpm run build:plugin
 agy plugin validate --strict plugins/opencode-offload
 agy plugin install ./plugins/opencode-offload
 agy plugin list --json
-
-# Optional first-time setup: queries your local OpenCode models and writes
-# ~/.config/opencode-offload/config.json (mode 0600)
-pnpm run configure
 ```
 
-### Model Configuration
+### Agent-Driven Model & Routing Configuration
 
-The bridge ships with **no hardcoded model defaults**. Model selection resolves
-in this order:
+The bridge ships with **no hardcoded model defaults** and requires **no setup
+script**. Once installed globally, open any Antigravity session and either ask
+to configure `opencode-offload` or invoke a bridge tool:
 
-1. Explicit `model` parameter passed to `opencode_run` / `opencode_start`
-   (discover live slugs from your OpenCode instance via `opencode_models`).
-2. `OPENCODE_OFFLOAD_DEFAULT_MODEL` environment variable (`provider/model[#variant]`).
-3. `default_model` in `~/.config/opencode-offload/config.json` (or
-   `$XDG_CONFIG_HOME/opencode-offload/config.json`, or `OPENCODE_OFFLOAD_CONFIG_FILE`),
-   written interactively by `pnpm run configure` or non-interactively via:
-   ```sh
-   pnpm run configure -- --default-model <provider>/<model>[#<variant>]
-   ```
-
-If no `model` is passed and no default is configured, the bridge fails closed
-with an actionable message, and the bundled skills inspect `opencode_models`
-and ask you which models to use.
+- When unconfigured (`configured: false`), `opencode_status`, `opencode_models`,
+  and unconfigured `opencode_run` / `opencode_start` calls prompt Antigravity to
+  activate the bundled
+  [`opencode-offload-configure`](plugins/opencode-offload/skills/opencode-offload-configure/SKILL.md)
+  skill.
+- Antigravity queries your live OpenCode catalog, interviews you in human model
+  names and effort levels (never asking for API slugs), summarizes the proposed
+  `allowed_models`, `default_model`, and plain-English `routing_instructions`,
+  and writes `~/.config/opencode-offload/config.json` (mode `0600`) only after
+  you confirm.
+- When `allowed_models` is set, the bridge enforces it fail-closed on every task
+  dispatch (`opencode_run`, `opencode_start`, `opencode_continue`). Base
+  `provider/model` entries allow any valid `#variant`; pinned
+  `provider/model#variant` entries restrict the effort level too.
+- `OPENCODE_OFFLOAD_DEFAULT_MODEL` and `OPENCODE_OFFLOAD_CONFIG_FILE` remain
+  supported for headless/scripted overrides.
 
 To upgrade an existing global install after pulling updates, re-run
 `pnpm run build:plugin` and `agy plugin install ./plugins/opencode-offload`. An
@@ -114,14 +114,13 @@ For full tool, resource, hook, skill, and multi-repo usage details, see
 | [`src/bridge/`](src/bridge/) | TypeScript source for the MCP shim, Unix-socket daemon, OpenCode HTTP/SSE driver, reverse-WS `client-mcp`, policy, worktree, and verification gate |
 | [`plugins/opencode-offload/`](plugins/opencode-offload/) | Installable Antigravity plugin (`plugin.json`, `mcp_config.json`, `hooks.json`, hooks, rules, and skills) |
 | [`scripts/build-plugin.mjs`](scripts/build-plugin.mjs) | Deterministic atomic builder for `plugins/opencode-offload/dist/` and `build-info.json` |
-| [`scripts/configure.ts`](scripts/configure.ts) | Interactive / CLI setup for `~/.config/opencode-offload/config.json` |
 | [`tests/compat/`](tests/compat/) | Unit, hygiene, upgrade, HTTP/SSE transport, and live OpenCode/Antigravity compatibility suites |
 | [`docs/future-backlog.md`](docs/future-backlog.md) | Deferred capabilities tracked for future work |
 
 ## Development & Verification
 
 ```sh
-# Type-check source, scripts, and tests
+# Type-check source and tests
 pnpm run typecheck
 
 # Rebuild self-contained plugin dist/ + build-info.json

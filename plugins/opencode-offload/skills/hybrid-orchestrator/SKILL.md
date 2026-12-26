@@ -20,8 +20,8 @@ Before dispatching work, establish live capacity on both pools:
 
 1. Check Antigravity remaining 5h and weekly pools via `agy usage --json`, filtering `!bucket.disabled`.
 2. Check active bridge capacity via `opencode_status` (`active_count` vs `max_parallel`, `conservative_mode`, `caps_degraded`).
-3. Refresh live OpenCode models, configured defaults (`default_model`, optional `review_model` / `fallback_models`), and passive provider health via `opencode_models({ refresh: true })`.
-4. **First-run model confirmation:** If `default_model` is `null` and the user has not specified preferred OpenCode models for the session, present the enabled models from `opencode_models` (noting `paid` vs free, `review_family`, and supported `variants`) and ask the user which primary, Pass-1 review, and fallback models to authorize (or suggest running `pnpm run configure` to save defaults in `~/.config/opencode-offload/config.json`). Never guess or silently invoke unapproved paid models.
+3. Refresh live OpenCode models, configured policy (`configured`, `allowed_models`, `default_model`, `routing_instructions`), and passive provider health via `opencode_models({ refresh: true })`.
+4. **First-run setup:** If `configured` is `false` (or `opencode_status` returns `setup_hint`), activate [`opencode-offload-configure`](../opencode-offload-configure/SKILL.md) to interview the user, confirm their allowlist and routing rules, and save `~/.config/opencode-offload/config.json` before dispatching work. When configured, follow `routing_instructions` strictly within `allowed_models`.
 
 **Completion criterion:** Quota tier (`≥50%`, `15–50%`, or `<15%`) and a healthy primary + failover OpenCode model slug are chosen from live provider health, with zero credential inspection.
 
