@@ -1,58 +1,53 @@
 ---
 name: opencode-offload-configure
-description: Configure opencode-offload allowed OpenCode models and natural-language routing instructions interactively with the user. Activate when opencode_status or opencode_models reports configured:false (or setup_hint), when a task is rejected as unconfigured or outside allowed_models, or when the user asks to configure or update OpenCode model preferences.
+description: Configure opencode-offload model allowlist, default model, and routing instructions. Activate when opencode_status or opencode_models reports configured: false or config_error, when task dispatch fails model or config policy, or when the user asks to change OpenCode model routing.
 ---
 
 # Configure OpenCode Offload Models & Routing
 
-Guide the user through configuring `~/.config/opencode-offload/config.json` in plain human terms (display names, providers, effort levels, and task-routing rules) without asking them to memorize API model slugs.
+Configure the target file at `config_path` returned by `opencode_models` in plain human terms (display names, providers, effort levels, task-routing rules) so the user chooses by display name, provider, and effort level.
 
 ## Workflow
 
 ### 1. Discover Live Catalog & Current Config
 
-Call `opencode_models({ refresh: true, include_all: true })`. Inspect:
-- `configured`, `config_path`, `config_error` (if present), `allowed_models`, `default_model`, and `routing_instructions`.
-- Enabled entries in `models[]` (`name`, `provider`, `slug`, `paid`, `cost`, `context_limit`, `variants`).
+Call `opencode_models({ refresh: true, include_all: true })`. Immediately after, resolve `targetPath` by expanding a leading `~/` in `config_path` against `$HOME`, and use `targetPath` for all filesystem checks and writes. Inspect `configured`, `config_path`, `config_error`, `allowed_models`, `default_model`, `routing_instructions`, and `enabled: true` entries in `models[]` (`name`, `provider`, `slug`, `paid`, `cost`, `context_limit`, `variants`, `review_family`).
 
-If OpenCode is unreachable (`models: []` with `error`), tell the user to start their local OpenCode v2 service and stop.
+Handle blockers before interviewing:
+- **`error` present:** report the live fetch failure (note `cached: true` if cached models are returned), ask the user to start/repair OpenCode v2, and stop.
+- **Zero enabled models (no `error`):** ask the user to enable at least one model in OpenCode, and stop.
+- **`config_error` present:** explain it cleanly. If `config_error` reports an invalid `OPENCODE_OFFLOAD_DEFAULT_MODEL` slug, ask the user to fix or unset the env var (and restart/recycle the bridge) and **stop** (no `config.json` edit can clear it).
+- **Target safety (unconditional):** check `targetPath` and any existing parent directory: an absent target or owned regular file (including a corrupt config) may be replaced; stop on a symlink, non-regular target, foreign-owned target/parent, or non-directory parent.
 
-**Completion criterion:** Live enabled catalog and current config state are retrieved.
+**Completion criterion:** No `error`, at least one enabled model, safe target path, and config state understood.
 
 ### 2. Interview the User in Human Terms
 
-Present relevant models using **human display names, provider, free vs paid tier, and supported effort levels** (group by provider or filter to what the user mentions rather than dumping dozens of raw slugs). Ask concisely:
+Present relevant enabled models by human display name, provider, free/paid tier, context limit, supported efforts (`variants`), and `review_family`, grouped/filtered concisely, and keep raw slugs for Step 3 confirmation. Ask directly:
+1. **Allowed models (`allowed_models`):** which models/providers the bridge may invoke, and any optional effort pins (`#variant`).
+2. **Default model (`default_model`):** which allowed model applies when `model` is omitted (defaults to `allowed_models[0]`; `OPENCODE_OFFLOAD_DEFAULT_MODEL` overrides when set).
+3. **Routing instructions (`routing_instructions`):** plain-English task routing, preferred effort by complexity, cross-family review pairing, and `429`/`401` failover order.
 
-1. **Allowed models (`allowed_models`):** Which models (and providers/pools) the bridge is permitted to invoke, and whether any entry should be pinned to a specific effort level.
-2. **Default model (`default_model`):** Which allowed model to use when a call omits `model` (defaults to the first entry in `allowed_models`).
-3. **Routing & failover rules (`routing_instructions`):** Plain-English instructions for when to pick each allowed model, preferred effort levels by task complexity, cross-family review pairing, and failover order on rate limits (`429`) or auth errors (`401`).
-
-**Completion criterion:** The user has stated their allowed models, any effort constraints, and their routing/failover policy.
+**Completion criterion:** Allowed models, effort pins, default choice, and routing/failover policy are stated.
 
 ### 3. Propose & Confirm Before Writing
 
-Map each chosen human display name and provider to its exact `models[].slug` from Step 1, verify any pinned `#variant` is listed in that model's `variants[]`, and keep `routing_instructions` concise (`<= 2000` chars) with zero credentials or tokens.
+Map each chosen display name + provider to its exact `models[].slug`; verify every pinned `#variant` is in that model's `variants[]`, `default_model` satisfies `allowed_models` (`provider/model#variant` requires that exact `#variant`; an unpinned `provider/model` is rejected), and the proposal validates against the Config Schema Reference below. If `OPENCODE_OFFLOAD_DEFAULT_MODEL` is a valid slug, either permit it in `allowed_models` or stop until the user unsets/updates `OPENCODE_OFFLOAD_DEFAULT_MODEL` in the bridge environment.
 
-Present a clear summary for user approval:
-- Target file path (`config_path`, mode `0600`)
-- Each entry in `allowed_models` (`Display Name` · `provider` · resolved `slug` · supported `variants`)
-- `default_model`
-- Exact `routing_instructions` text
+Present for approval: target `targetPath` (mode `0600`; note if replacing a corrupt file), each allowed model as Display Name / provider / slug / variants, `default_model` plus any env override, and the exact `routing_instructions` text. Wait for explicit user approval.
 
-Wait for explicit user agreement before writing any file.
-
-**Completion criterion:** User explicitly confirms the proposed configuration.
+**Completion criterion:** User explicitly approves the proposed configuration.
 
 ### 4. Write Atomically & Verify Live
 
-Write the approved JSON to the resolved target path (`~/.config/opencode-offload/config.json` or `$XDG_CONFIG_HOME/opencode-offload/config.json`, or `OPENCODE_OFFLOAD_CONFIG_FILE` if set):
-- Create parent directory with mode `0700`.
-- Refuse if the target path is a symlink.
-- Write to a sibling temp file with mode `0600` and atomically rename into place.
+Write only after approval, with `updated_at` set to the current ISO-8601 timestamp:
+- Create only missing parent directories of `targetPath` at `0700`; leave existing directories (e.g. `~/.config`) unchanged.
+- Re-check `targetPath` with `lstat`/no-follow: stop on symlink, non-regular, or foreign-owned; an owned regular file (including a corrupt config) may be replaced.
+- Create a unique sibling temp file for `targetPath` (`0600`, exclusive, no-follow), write JSON, fsync, close, atomically rename onto `targetPath`, verify `targetPath` mode `0600`, and clean up the temp file on error.
 
-Then call `opencode_models({ refresh: false })` and confirm `configured: true`, matching `allowed_models`, `default_model`, and `routing_instructions`. Changes take effect immediately with zero daemon restart.
+Verify with `opencode_models({ refresh: false })`: confirm `configured: true`, no `config_error`, a regular `0600` target file, and matching `allowed_models`, effective `default_model`, and `routing_instructions`. Changes take effect immediately (no daemon restart).
 
-**Completion criterion:** `opencode_models` reports `configured: true` with exact approved `allowed_models`, `default_model`, and `routing_instructions`.
+**Completion criterion:** Live verification matches the approved configuration exactly.
 
 ## Config Schema Reference
 
@@ -63,19 +58,20 @@ Then call `opencode_models({ refresh: false })` and confirm `configured: true`, 
     "<provider>/<fallback-model>"
   ],
   "default_model": "<provider>/<primary-model>",
-  "routing_instructions": "Plain-English guidance for task-to-model routing, effort levels, and failover order."
+  "routing_instructions": "Plain-English guidance for task-to-model routing, effort levels, and failover order.",
+  "updated_at": "2026-01-01T00:00:00.000Z"
 }
 ```
 
 | Field | Rules |
 | --- | --- |
-| `allowed_models` | Optional array (1..64) of `provider/model` (permits any valid `#variant`) or `provider/model#variant` (pins exact effort). Hard-enforced fail-closed on `opencode_run`, `opencode_start`, `opencode_continue`, `opencode_ask`, `opencode_steer`, and non-reject/non-cancel `opencode_respond` / `opencode_reply_await`. |
+| `allowed_models` | Optional `provider/model` (permits any valid `#variant`) or `provider/model#variant` (requires that exact #variant; unpinned provider/model is rejected); 1..64 entries when present. Omitting `allowed_models` permits all models when `default_model` is set; explicit `[]` fails closed. Hard-enforced fail-closed across task launch, continuations, steering, escalations, and opencode_ask (include every primary, review, and failover model needed). |
 | `default_model` | Optional `provider/model[#variant]` used when `model` is omitted (defaults to `allowed_models[0]`; must satisfy `allowed_models` when set). |
-| `routing_instructions` | Optional plain-English string (`<= 2000` chars, zero secrets), secret- and home-path-redacted when surfaced in `opencode_models` and `opencode_status`. |
-| `updated_at` | Optional ISO-8601 timestamp. |
+| `routing_instructions` | Optional plain-English string, `<= 2000` chars, non-secret and no home paths; redacted for secrets and home paths on `opencode_models`/`opencode_status`. |
+| `updated_at` | Optional date-parseable ISO-8601 timestamp. |
 
-**Precedence & safety:**
-- Model override order: explicit `model` arg > `OPENCODE_OFFLOAD_DEFAULT_MODEL` (still validated against `allowed_models`) > `config.json` `default_model` > `allowed_models[0]`.
-- Config file lookup order: `OPENCODE_OFFLOAD_CONFIG_FILE` > `<stateDir>/config.json` > `~/.config/opencode-offload/config.json` (XDG fallback skipped when `OPENCODE_OFFLOAD_STATE_DIR` is set for isolated tests).
-- A corrupt, symlinked, or schema-invalid `config.json` fails closed on task dispatch instead of silently dropping `allowed_models`.
-- Never store API keys, tokens, or passwords in `config.json`.
+**Precedence & fail-closed rules:**
+- Only the 4 top-level keys above (omit unset optional keys — null or empty values fail closed, and empty/whitespace routing_instructions normalizes to null); at least allowed_models or default_model must be set (unless OPENCODE_OFFLOAD_DEFAULT_MODEL is set) for configured: true — the keys are `allowed_models`, `default_model`, `routing_instructions`, and `updated_at`, in a regular, owned, non-symlink, non-world-writable JSON object `<= 64 KiB`; unknown keys or any violation yields `config_error` (no `setup_hint`) and fails closed (`include_all: true` marks models `allowed: false`).
+- Model override order: `model` arg > `OPENCODE_OFFLOAD_DEFAULT_MODEL` (validated against `allowed_models`; a valid env default sets `configured: true`) > `default_model` > `allowed_models[0]`.
+- Config lookup: `OPENCODE_OFFLOAD_CONFIG_FILE` (exclusive) > `<stateDir>/config.json` > `$XDG_CONFIG_HOME/opencode-offload/config.json` (default `~/.config/opencode-offload/config.json`), with XDG skipped when `OPENCODE_OFFLOAD_STATE_DIR` is set.
+- Store only model policy in `config.json`; keep credentials/tokens outside it.
