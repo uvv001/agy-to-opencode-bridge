@@ -1,50 +1,40 @@
-# Dual-Quota Model Routing & Provider Health
+# Model Routing & Provider Health
 
-Reference for pre-flight quota checks, Antigravity-vs-OpenCode offload thresholds, allowlist/policy routing, and `429` vs `401` failover.
+## 1. Quota Tier → Offload Scope
 
-## 1. Dual-Quota Pre-Flight
+- Read `agy usage --json` `command.data.groups[].buckets[]` (`window`, `remaining_fraction` `0..1`, `disabled`, `reset_time`) for the target Antigravity model group.
+- Include only active buckets (`!bucket.disabled`; disabled buckets may report `1` or omit `remaining_fraction` and are excluded), and compute the minimum active `remaining_fraction` across active windows; Gemini and Claude/GPT (3P) groups are independent pools.
+- Zero active buckets in the target group: pause and ask the user.
+- Binding `reset_time`: wait until the active bucket holding the pool below threshold resets (if multiple active buckets are below threshold, wait for the latest `reset_time` among them; weekly can bind tighter than 5h).
 
-Run these three checks before launching a batch of work:
+| Minimum active `remaining_fraction` | Offload scope |
+| --- | --- |
+| **`≥50%`** | Selective offload: Antigravity keeps orchestration, architecture, stage specs, complex synthesis, and Pass-2 reviews; OpenCode takes token-heavy implementation, multi-file refactors, large test suites, and broad scans. |
+| **`15%–<50%`** | Standard hybrid offload: Antigravity keeps orchestration, architecture, stage specs, and Pass-2 security/release sign-offs; OpenCode takes all bounded Executor work plus bulk read-only exploration. |
+| **`<15%`** | Strict quota preservation: pause non-urgent Pass-2 until the binding bucket's `reset_time`; Antigravity keeps orchestration and mandatory Pass-2 sign-offs, OpenCode takes all Executor work and exploration. |
 
-1. **Antigravity quota (`agy usage --json`):**
-   - Inspect `command.data.groups[].buckets[]` across both **5h** and **weekly** pools.
-   - **Filter `!bucket.disabled`** — disabled 5h buckets still report `1` (`100%`) and must be excluded from routing decisions.
-   - Track Gemini and 3P (Claude/GPT) pools independently: a `0%` 3P weekly pool does not block Gemini models, and vice versa.
-2. **Bridge capacity (`opencode_status`):**
-   - Check `configured`, `active_count` vs `max_parallel` (default `3`), `default_model`, `allowed_models`, `routing_instructions`, `conservative_mode`, `caps_degraded`, and `opencode_version`.
-3. **Live OpenCode catalog & passive health (`opencode_models({ refresh: true })`):**
-   - Returns safe projected fields (`slug`, `provider`, `review_family`, `paid`, `cost`, `context_limit`, `output_limit`, `variants`, `status`, `enabled`, `allowed`) with zero internal `headers` or credentials.
-   - Filters to `allowed_models` by default when configured (pass `include_all: true` to view the full catalog) and returns `routing_instructions` plus workspace-scoped `provider_health`.
+Pass-1 remains an OpenCode `readonly` task per Step 4 whenever the review funnel applies, consistent across all tiers.
 
-## 2. User Policy, Allowlist & Effort Variants
+Keep Orchestrator Ownership in Antigravity across every tier; when quota cannot cover an orchestrator-owned step, wait for the binding `reset_time`.
 
-This plugin ships with **no hardcoded personal model defaults or allowlists**.
+## 2. Model Selection, Allowlist & `#variant`
 
-- **When `configured: false`:** Activate [`opencode-offload-configure`](../../opencode-offload-configure/SKILL.md) to interview the user in human terms (display names, providers, effort levels, and task-routing rules), confirm the proposed allowlist and `routing_instructions`, and write `~/.config/opencode-offload/config.json`.
-- **When configured:** Stay strictly inside `allowed_models` (hard-enforced fail-closed by the bridge) and follow the user's `routing_instructions` for task complexity, effort level, and failover order.
-- **Check `variants[]` before appending `#variant`:** Models differ in supported effort levels (for example, `minimal`/`low`/`medium`/`high`/`xhigh`/`max` vs `low`/`high`/`max` only). Requesting an unsupported `#variant` fails fast with a provider routing error; inspect `opencode_models().models[].variants` first.
-- **Zero-spend guard:** Pass `max_cost_usd: 0` when enforcing strict zero-spend execution on `$0` models (`cost_usd_tree > 0` trips). Never invoke unapproved models.
-- **Cross-family Pass-1 review:** Pick an allowed reviewer whose `review_family` differs from the implementer's `review_family` when available.
+- Choose only `models[]` entries with `enabled: true` and `allowed: true` on a healthy provider (§3), following `routing_instructions` for primary/failover order (`default_model` applies when `model` is omitted; `opencode_models({ include_all: true })` inspects non-allowed models).
+- A non-empty `allowed_models` is bridge-enforced fail-closed across launch, continuations, steering, escalation approvals/answers, and `opencode_ask`; `provider/model` permits the base slug or any `#variant`, while `provider/model#variant` requires that exact `#variant` and rejects an unpinned base slug.
+- `models[].allowed` is base-slug-level, so a pinned allowlist entry requires a pinned `#variant` from `allowed_models` at launch; omitting `allowed_models` (a `default_model`-only or `OPENCODE_OFFLOAD_DEFAULT_MODEL`-only config) reports `allowed_models: []` on `opencode_models` and permits any catalog model, so still filter by `enabled: true` and `routing_instructions`.
+- Inspect the model's live `variants[]` before appending `#variant`; the bridge validates slug syntax and allowlist membership only, and unsupported `#variant` values fail upstream at OpenCode model resolution.
+- Pass `max_cost_usd: 0` on `paid: false` (`$0`) models to enforce zero spend (`cost_usd_tree > 0` trips `budget_exceeded`).
 
-## 3. Antigravity Pool Thresholds
+## 3. Provider Health & Failover (429, 401, unknown)
 
-Route work by the **minimum remaining percentage** across active (`!bucket.disabled`) 5h and weekly buckets for the target Antigravity model family:
+`provider_health` is workspace-scoped and keyed by **provider** (`status`: `"ok" | "cooldown" | "auth_error" | "unknown"`, optional `kind`: `"free_limit" | "quota" | "auth" | "other"`, `http_status`, `retry_after_ms`, `cooldown_until`, `last_seen_at`, `last_error`). `provider_health` is **provider-wide**: an unhealthy status on one model marks all models sharing that `provider` unhealthy until expired or cleared.
 
-| Active AGY Pool Remaining | Offload Policy | Antigravity Scope | OpenCode Scope |
-| --- | --- | --- | --- |
-| **`≥50%`** | Selective offload | Orchestration, architecture, stage specs, complex synthesis, Pass-2 reviews, small direct edits | Token-heavy implementation, multi-file refactors, large test suites, broad codebase scans |
-| **`15%–50%`** | Standard hybrid offload | Orchestration, architecture, stage specs, Pass-2 security/release sign-offs | **All** bounded Executor work (implementation, fixes, tests, probes) + bulk read-only exploration |
-| **`<15%`** | Strict quota preservation | Orchestration & mandatory Pass-2 sign-offs only (or pause non-urgent Pass-2 until 5h reset) | All Executor work, exploration, **plus** Pass-1 cross-family adversarial reviews (two-tier funnel) |
+A provider is **healthy** when its entry is absent (no task/`opencode_ask` completion or provider idle error observed in this workspace yet) or `status: "ok"` (including expired `cooldown_until`). Health is derived passively from workspace task/`opencode_ask` completions and redacted idle-error observations; credentials remain inside OpenCode.
 
-*Orchestrator Ownership invariant:* Even at `<15%`, architecture, stage planning, cross-document design, and final security sign-offs remain Antigravity-owned (wait for quota reset rather than delegating architectural authorship to OpenCode).
+| Class | Observed signals → `provider_health` | Action |
+| --- | --- | --- |
+| **Rate / Free-Tier Cooldown (`429`)** | Signals (evaluated after `401`/auth): `status=429`, `provider.free-limit` / `free-limit` / `free_limit`, `provider.go-active`, `provider.quota` / `quota` → `status: "cooldown"`, `kind: "free_limit"` (`"quota"` when only quota matched); `cooldown_until` is set only when `retryAfterMs` parsed (clamped `<=24h`, auto-expires to `"ok"` on read); without `cooldown_until`, clears only on a later successful task/`opencode_ask` or superseding observation. | Dispatch a **fresh task** (`new task_id`) on the next allowed `enabled: true` model on a healthy (`"ok"`/absent) provider per `routing_instructions` (`opencode_continue` takes no `model` parameter and reuses the original model); resume the primary once its provider health is `"ok"`/absent. |
+| **Authentication Error (`401`)** | Signals `status=401`, `provider.auth`, `unauthorized`, `invalid api key`, `authentication` → `status: "auth_error"` (no timed expiry; clears only after re-authentication in OpenCode and a later successful task/superseding observation). | Dispatch a **fresh task** (`new task_id`) on the next allowed `enabled: true` model on a healthy (`"ok"`/absent) provider per `routing_instructions` and ask the user to re-authenticate the affected provider in OpenCode. |
+| **Unclassified Idle Error (`unknown`)** | Any other `idle error:` or HTTP `status=NNN` → `status: "unknown"`, `kind: "other"` (no timed expiry; clears on a later successful task/`opencode_ask` or superseding observation). | Dispatch a **fresh task** (`new task_id`) on the next allowed `enabled: true` model from a healthy (`"ok"`/absent) provider per `routing_instructions`; if none exists, surface `last_error` and ask the user. |
 
-## 4. Per-Provider Failover (`429` vs `401`)
-
-The bridge tracks provider health passively without ever reading, copying, or supplying provider credentials. Handle the two error classes differently:
-
-| Error Class | Observed Signals | `provider_health` Status | Orchestrator Action |
-| --- | --- | --- | --- |
-| **Rate / Free-Tier Cooldown (`429`)** | `provider.free-limit`, `provider.quota`, `provider.go-active`, `status=429` (often includes `retryAfterMs`) | `cooldown` until `cooldown_until` (auto-recovers to `ok` on expiry or next successful task) | Fail over to the next healthy model in `allowed_models` following the user's `routing_instructions`; resume the primary pool once `cooldown_until` passes |
-| **Authentication Error (`401`)** | `provider.auth`, `status=401` | `auth_error` | Treat provider as unavailable until the user re-authenticates OpenCode externally; fail over to a healthy allowed provider per `routing_instructions` and notify the user cleanly — never inspect or copy credentials |
-
-If every model in `allowed_models` is in cooldown or `auth_error`, pause and ask the user (or activate `opencode-offload-configure` to update the allowlist with approval).
+Exhaustion (provider-level): if no allowed `enabled: true` model has a provider with absent or `"ok"` health (or every candidate is in unexpired cooldown / `auth_error` / `unknown`), pause and ask the user — or update `allowed_models` via [`opencode-offload-configure`](../../opencode-offload-configure/SKILL.md) with user approval.
