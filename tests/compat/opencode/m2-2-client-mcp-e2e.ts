@@ -73,6 +73,8 @@ function makeTempDir(prefix: string): string {
 function isolateUnitServiceEnv(): () => void {
   const previous = process.env.XDG_STATE_HOME;
   const previousModel = process.env.OPENCODE_OFFLOAD_DEFAULT_MODEL;
+  const previousXdgConfigHome = process.env.XDG_CONFIG_HOME;
+  const previousConfigFile = process.env.OPENCODE_OFFLOAD_CONFIG_FILE;
   const isolated = makeTempDir("oc-m22-xdg-");
   const serviceDir = path.join(isolated, "opencode");
   fs.mkdirSync(serviceDir, { recursive: true });
@@ -87,8 +89,11 @@ function isolateUnitServiceEnv(): () => void {
     }),
     "utf8",
   );
+  const isolatedConfigHome = makeTempDir("oc-m22-xdg-config-");
   process.env.XDG_STATE_HOME = isolated;
   process.env.OPENCODE_OFFLOAD_DEFAULT_MODEL = "mock-provider/mock-model#low";
+  process.env.XDG_CONFIG_HOME = isolatedConfigHome;
+  delete process.env.OPENCODE_OFFLOAD_CONFIG_FILE;
   return () => {
     if (previous === undefined) {
       delete process.env.XDG_STATE_HOME;
@@ -99,6 +104,16 @@ function isolateUnitServiceEnv(): () => void {
       delete process.env.OPENCODE_OFFLOAD_DEFAULT_MODEL;
     } else {
       process.env.OPENCODE_OFFLOAD_DEFAULT_MODEL = previousModel;
+    }
+    if (previousXdgConfigHome === undefined) {
+      delete process.env.XDG_CONFIG_HOME;
+    } else {
+      process.env.XDG_CONFIG_HOME = previousXdgConfigHome;
+    }
+    if (previousConfigFile === undefined) {
+      delete process.env.OPENCODE_OFFLOAD_CONFIG_FILE;
+    } else {
+      process.env.OPENCODE_OFFLOAD_CONFIG_FILE = previousConfigFile;
     }
   };
 }

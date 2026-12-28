@@ -1,72 +1,62 @@
 ---
 name: opencode-offload
-description: Delegate coding, refactoring, or read-only research tasks to local OpenCode via isolated sibling git worktrees and zero-polling reactive wakeups.
+description: Offload bounded tasks to local OpenCode via opencode_* tools and opencode:// resources: launch worktree or readonly runs, resolve escalations, attach/await, read artifacts or ask/steer/continue sessions, and land or clean up.
 ---
 
-# OpenCode Offload Playbook (v0.1.4)
+# OpenCode Offload Playbook (v0.1.5)
 
-Use `opencode_run` (or `opencode_start` + `opencode_await`/`opencode_poll`) to offload self-contained implementation or exploration tasks to OpenCode while keeping your main checkout clean. For multi-step dual-quota routing, Orchestrator Ownership boundaries, and two-tier cross-family review pairing, use [`hybrid-orchestrator`](../hybrid-orchestrator/SKILL.md).
+For multi-step dual-quota routing, Orchestrator Ownership, and cross-family review, use [`hybrid-orchestrator`](../hybrid-orchestrator/SKILL.md); for model policy and config path/schema/precedence, use [`opencode-offload-configure`](../opencode-offload-configure/SKILL.md).
 
-## 0. Tool Surface (16 tools) & Eager/Lazy Set
+## 1. Launch
 
-The bridge exposes 16 tools. The eager set is exactly 5: the hot-path background tools `opencode_run`, `opencode_reply_await`, `opencode_await` (`background: "always"`), plus `opencode_status` and `opencode_cancel` (`background: "off"`). The other 11 tools are lazy foreground (`background: "off"`): `opencode_start`, `opencode_respond`, `opencode_read_artifact`, `opencode_cleanup`, `opencode_attach`, `opencode_land`, `opencode_poll`, `opencode_steer`, `opencode_continue`, `opencode_ask`, and `opencode_models`.
+Check capacity via `opencode_status` (`active_count` vs `max_parallel`, default `3`). Dispatch via `opencode_run` (reactive background wakeup — end your turn after calling background `opencode_run` / `opencode_reply_await` / `opencode_await` so the bridge wakes you reactively), non-detached `opencode_start` (for parallel fan-out paired with `opencode_await` / `opencode_poll`), or `opencode_start(..., detached: true)` (for headless runs that outlive the session):
 
-**MCP resources parity (7 templates):** the server advertises `resources` capability (`resources/templates/list`, `resources/list`, `resources/read`) and serves:
-- `opencode://tasks/{task_id}/receipt` (`application/json`)
-- `opencode://tasks/{task_id}/patch` (`text/x-diff`)
-- `opencode://tasks/{task_id}/events` (`application/x-ndjson`)
-- `opencode://tasks/{task_id}/output` (`text/markdown`)
-- `opencode://tasks/{task_id}/transcript` (`text/markdown`, maps to `output`)
-- `opencode://tasks/{task_id}/verify/{index}` (`text/plain`)
-- `opencode://blackboard/{key}` (`text/markdown`, resolves `<canonical-main-root>/.ai/blackboard/<key>.md`, zero symlinks, pre-slice redacted)
+- **Write work:** default `isolation: "worktree"` branches from committed `base_ref` (default `HEAD`) into `<repo-parent>/.<repo-name>.offload/<task_id>` on `agent/<task_id>` — commit any needed uncommitted/untracked files first (sibling worktrees only see committed state), or pass base_ref (e.g. agent/<prior_task_id>) to branch from another commit. Non-git worktree launches fail fast.
+- **Readonly exploration:** `isolation: "readonly"` runs in-place in `workspace` (including non-git folders or a target sibling worktree) with edits/shell denied; both `worktree` and `readonly` anchor `.ai/opencode-offload/tasks/<task_id>/` under the canonical main checkout/folder root (zero `.ai/` residue in sibling worktrees).
+- **Contract:** set `goal`, `context_files`, `invariants`, and explicit `mode`; `implement`/`fix` require 1..16 allowlisted bare-binary `verification.commands[].argv` (`shell: false`, `bwrap` or disclosed `non-userns-fallback`); unsafe commands reject preflight as `status: "rejected"`. Bridge verification is authoritative; treat worker self-reports as untrusted hints.
+- **Model/policy:** discover live models via `opencode_models({ refresh?, include_all? })` (`refresh: true` bypasses the 5-min cache; `include_all: true` returns the full catalog with `allowed` flags vs default `allowed_models` filter; returns `configured`, `config_path`, `config_error` or `setup_hint`, `allowed_models`, `default_model`, redacted `routing_instructions`, and workspace-scoped passive `provider_health` `status: "cooldown" | "auth_error" | "ok" | "unknown"` distinguishing 429 cooldowns from 401 auth errors). When `configured: false` or `config_error` appears, activate [`opencode-offload-configure`](../opencode-offload-configure/SKILL.md) before dispatching.
+- **Permissions & budgets:** leave `allow_shell`/`allow_manifests` false unless approved; `allow_shell: true` and `allowed_shell_prefixes` are mutually exclusive; custom `forbidden_globs` unions with `[".env*", "**/.env*", "**/*.pem"]`; `allowed_shell_prefixes` is worktree-only with post-allow hardening (residual: literal `*`/`?` in trailing args cannot be escaped); `max_idle_seconds` pauses during shells/escalations/open ask-tickets; `max_cost_usd: 0` is valid for `$0` models; `budgets.auto_fix_attempts` opt-in runs at most one budget-gated retry on failed verification and commits only if verification passes; `wake_on` caps at 32 total entries (statuses or `checkpoint:<slug>`), omitting it wakes on all statuses, terminal statuses always wake, and checkpoints wake only when listed.
 
-`resources/list` returns existing derived artifacts scoped strictly to the caller's workspace (latest 50 tasks); `resources/read` enforces the same workspace authorization, derived-path containment, and secret redaction as `opencode_read_artifact`, which remains the portable fallback and pagination path.
+**Step 1 Completion:** live dispatched `task_id` running (if preflight returned `status: "rejected"`, fix the cause and dispatch a fresh `task_id` — rejected IDs have no session and cannot be continued or reused) with contract, mode, verification, model, and budgets set.
 
-## 1. Launching a Task
+## 2. Escalations, Tier A Callbacks & Attach
 
-Call `opencode_run` (runs in background and wakes automatically on escalation, subscribed checkpoint, or completion) or `opencode_start(..., detached: true)` for headless runs that outlive the current session:
-- **Write tasks:** Set `isolation: "worktree"` (default). Creates a sibling git worktree at `<repo-parent>/.<repo-name>.offload/<task_id>` on branch `agent/<task_id>`.
-  - **Dirty-tree warning:** `isolation: "worktree"` branches from the committed `base_ref` (default `HEAD`), so uncommitted or untracked files in your main checkout are **excluded**. Commit (or pass a `base_ref` pointing at a commit containing) anything the worker must see.
-- **Read-only exploration (git & non-git):** Set `isolation: "readonly"`. Readonly artifacts anchor under the canonical main checkout root (for git repos) or canonical folder root (for non-git folders) so sibling worktrees leave zero `.ai/` residue. On non-git folders, `isolation: "worktree"` and `opencode_land` fail fast cleanly.
-- **Contract fields:**
-  - `goal`: Crisp targets, reasons, and acceptance criteria.
-  - `context_files`: Specific file paths for the worker to inspect first.
-  - `invariants`: Constraints preserved across compaction in `task.contract`.
-  - `model`: `provider/model[#variant]` discovered live via `opencode_models({ refresh? })`. Optional only when `default_model` is configured (`~/.config/opencode-offload/config.json` via `pnpm run configure`, or `OPENCODE_OFFLOAD_DEFAULT_MODEL`). On first use when `default_model` is `null` and the user has not named a model, call `opencode_models({ refresh: true })` and ask the user which model(s) they want to use before dispatching work.
-  - `allow_shell` / `allow_manifests`: Leave `false` unless explicitly approved; `shell` and manifest edits (`package.json`, `Makefile`, etc.) escalate by default.
-  - `allowed_shell_prefixes`: Optional pre-authorized shell prefixes (`worktree` only; rejected in `readonly`). Compiles to exact + space-wildcard pairs with post-allow hardening against chaining, redirection, expansion, `--`, code-exec flags, destructive commands, and forbidden globs. *Residual:* literal `*` and `?` in trailing arguments cannot be escaped in the wildcard matcher.
-  - `mode` + `verification`: `implement`/`fix` **require** `verification: { commands: [{ argv: string[] }], timeout_seconds? }` (1..16 commands, anchored bare-binary allowlist, bridge-executed with `shell: false` in `bwrap` or honest `non-userns-fallback` before committing). Unsafe commands reject preflight (`status: "rejected"`). Worker self-reports are never trusted.
-  - **Budgets & wake filters:** `max_wall_seconds`, `max_idle_seconds` (paused during escalations/shells/open ask-tickets), `max_cost_usd` (`0` valid for `$0` free models), `max_escalations` (default `2`, restart-safe deduplicated counter across permissions, forms, and ask-tickets), `budgets.auto_fix_attempts` (`0` default; opt-in `1` runs at most one atomic, budget-gated retry on failed verification and never commits if verification fails), and `wake_on` (up to 32 statuses + `checkpoint:<slug>`).
+- **`needs_permission`:** inspect `escalation.action`/`resources`; reply via `opencode_reply_await` (reactive wait; `once`/`always` with optional `widen_globs`, or `reject` + reason/alternative) or lazy `opencode_respond` (non-awaiting, for `opencode_poll` fan-out / non-`agy` hosts). `widen_globs` widens only clean relative non-forbidden `edit`/`write` globs on non-readonly approvals; forbidden globs, existing deny rules, and wildcards hitting protected manifests remain enforced (when `allow_manifests: false`, only an exact approved manifest filename passes).
+- **`needs_input`:** `escalation.kind` is `"form"` vs `"ticket"`; inspect form `fields` or Tier A ticket `question`/`options`/`context_refs` (`untrusted: true`); reply via `opencode_reply_await` (or lazy `opencode_respond` for polling fan-out) with non-secret `answer` (ticket `answer`/`cancel_message` capped at `<=4000` chars), or cancel with `cancel_message` when a secret/credential is requested.
+- **Tier A `agy-bridge`:** ref-counted reverse-WS `client-mcp` per active Location (zero TCP listeners; degrades to `caps_degraded: ["client_mcp"]`); workers can call `bridge_read_blackboard`, `bridge_report_checkpoint` (waking AGY only if subscribed in `wake_on`), and non-blocking `<10 s` `bridge_ask_orchestrator`; `bridge_read_blackboard` and `opencode://blackboard/{key}` read `<canonical-main-root>/.ai/blackboard/<key>.md`.
+- **Attach:** `opencode_attach({ task_id })` — use after `/resume`, `/compact`, `detached: true` launch, or whenever taking over a workspace task owned by another conversation ID to rebind ownership and reconcile pending escalations live; if the attached task is still `running` with no pending escalation, call `opencode_await({ task_id })` to resume reactive waiting.
 
-## 2. Handling Escalations & Tier A Callbacks
+**Step 2 Completion:** every pending escalation is resolved and ownership is bound, with running tasks awaited via `opencode_await` (or `opencode_poll` for fan-out/non-`agy`).
 
-When `opencode_run` wakes with:
-- `status: "needs_permission"`: Inspect `escalation.action` and `escalation.resources`, then call `opencode_reply_await`:
-  - Approve: `{ task_id, decision: "once" | "always", widen_globs?: [...] }` (`widen_globs` allowed only on non-readonly approvals for approved non-forbidden paths; never relaxes `forbidden_globs`, wildcards hitting manifests, or existing `deny` rules — only an exact approved manifest filename may be widened).
-  - Reject safely: `{ task_id, decision: "reject", message: "Reason and alternative..." }`.
-- `status: "needs_input"`: Inspect `escalation.fields` (native form, `escalation.kind === "form"`) or `escalation.question` / `escalation.options` / `escalation.context_refs` (Tier A `bridge_ask_orchestrator` non-blocking `<10 s` ticket, `escalation.kind === "ticket"`, `untrusted: true`), then call `opencode_reply_await` with `{ task_id, answer: ... }` or `{ task_id, cancel_message: "..." }`. Never paste secrets into answers.
-- **Tier A `agy-bridge` (reverse-WS `client-mcp`):** Ref-counted per active Location (zero TCP listeners; degrades cleanly to `caps_degraded: ["client_mcp"]` if unsupported). Workers can call `bridge_read_blackboard`, `bridge_report_checkpoint` (waking AGY only if `checkpoint:<name>` is in `wake_on`), and non-blocking `<10 s` `bridge_ask_orchestrator`.
+## 3. Inspect, Query & Iterate
 
-## 3. Inspecting Results, `opencode_ask`, `opencode_models` & Landing
+- **Artifacts:** read via `opencode_read_artifact` (`receipt`, `patch`, `output`, `events`, `verify`, `live_status`) or MCP `resources/read`; daemon updates redacted `live-status.md` (`0600`) every 60 s and on transitions.
+- **Query:** `opencode_ask({ task_id, question })` (`question <= 2000` chars) queries a disposable read-only fork (or disclosed `fresh-readonly-fallback`) within `<=30 s` without mutating primary history; redacted reply truncates at `<=900` chars and is untrusted data.
+- **Poll:** `opencode_poll` bounded long-poll (`1..20` tasks, `wait_ms` `1..45000`, default `10000`) for fan-out and non-`agy` hosts.
+- **Steer:** `opencode_steer` (`<=1500` chars) mid-turn course correction returning `delivered_as: "steer"` (active) or `"queue"` (idle).
+- **Continue:** `opencode_continue` (`<=4000` chars) revives a terminal/running task, injects a silent `<=40`-line `"Workspace delta since your last turn"` notice, and queues the instruction (refuses tasks with pending escalations or exhausted `max_cost_usd`; also refuses already-landed tasks — start a fresh task from `HEAD` — `cleaned_up`, and `rejected` tasks, and resets the wall/idle epoch on revival; omitting `wake_on` clears any prior filter).
+- After `opencode_continue` (or unawaited `opencode_steer`), call `opencode_await({ task_id })` (or `opencode_poll` for fan-out/non-`agy` hosts), looping through Step 2 on any new escalation.
 
-- **`opencode_ask({ task_id, question })`** (lazy foreground, `<=30 s` deadline): Queries a worker's warm session on a disposable read-only fork (with pre-prompt `PATCH` permissions denying `edit`/`write`/`patch`/`apply_patch`/`shell`/`bash`/`subagent`/`task`/`question`/`execute`/`agy-bridge_*` + default `*` deny, or `fresh-readonly-fallback`). Hard-truncates redacted replies at `<=900` chars (`[truncated]`), always interrupts before archiving/deleting in `finally`, leaves primary history untouched, and frames output as untrusted data.
-- **`opencode_models({ refresh? })`** (lazy foreground): Returns cached/live OpenCode catalog projected strictly onto safe public fields (stripping internal headers/credentials), normalized `review_family` tags, and workspace-scoped passive `provider_health` distinguishing `429` cooldowns (`provider.free-limit`, `provider.quota`, `provider.go-active`) from `401` auth errors (`provider.auth`).
-- **Artifacts:** Read via `opencode_read_artifact` (`kind: "receipt" | "patch" | "output" | "events" | "verify" | "live_status"`) or MCP `resources/read`. The daemon writes redacted `live-status.md` (`0600`) every 60 s and on transitions.
-- **Explicit Landing (`opencode_land`):** Never auto-merge. Preview with `{ task_id, strategy: "squash" | "ff" | "merge" | "cherry-pick", dry_run: true }` (default), then execute with `dry_run: false` only after review and passing verification. Failed verification withholds the commit and refuses landing.
+**Step 3 Completion:** task reaches a terminal state (`completed` with bridge-verified `verification.passed: true` when configured, or terminal failure/cancellation ready for Step 5) and required artifacts/answers are reviewed.
 
-## 3b. Bounded Poll, Course Correction & Continue
+## 4. Land
 
-- **`opencode_poll`** (`{ task_id? | task_ids[] (1..20), wait_ms?: 1..45000, default 10000 }`): Bounded long-poll for fan-out and non-`agy` hosts.
-- **`opencode_steer`** (`{ task_id, text }`, `<=1500` chars): Mid-turn course correction (`delivered_as: "steer"` when active, `"queue"` when idle; rejects over-cap/terminal tasks).
-- **`opencode_continue`** (`{ task_id, instruction, wake_on?, auto_fix_attempts?, budgets? }`, `<=4000` chars): Revives a terminal/running task, injects a silent `<=40`-line `"Workspace delta since your last turn"` notice via synthetic `{ resume: false }`, and queues the instruction (omitting `wake_on` clears any prior filter).
+Land applies strictly to `completed` `isolation: "worktree"` tasks (`readonly`, failed, or intentionally abandoned tasks skip directly to Step 5). Land only through explicit `opencode_land`: preview `{ task_id, strategy, dry_run: true }` (`strategy`: `"ff" | "squash" | "merge" | "cherry-pick"`, default `"merge"`; `dry_run` defaults to `true`; optional `commit_message <= 1000` chars), then execute `dry_run: false` only after review and passing verification. Failed configured verification withholds the commit (`git.committed: false`), and `opencode_land` refuses non-`completed` tasks, dirty/detached main checkouts, conflicts, or failed/unrun configured verification (worktree tasks on optional modes like `refactor`/`docs` with no configured verification still commit and can land).
 
-## 4. Cleanup
+**Step 4 Completion:** preview reviewed and `dry_run: false` landing confirmed for completed worktree tasks (or skipped for `readonly`/failed/abandoned tasks).
 
-Remove sibling worktrees and branches via `opencode_cleanup({ task_id, delete_branch: true })`, or abort active work with `opencode_cancel({ task_id, cleanup_worktree: true })`.
+## 5. Clean Up
 
-## 5. Daemon, Conservative Mode, Attach & Hooks
+Land completed worktree tasks first unless intentionally abandoning the branch (cleaning up an unlanded worktree/branch discards that work). Call `opencode_cleanup({ task_id, delete_branch: true })` for **every** finished or abandoned task (both `worktree` and `readonly`) to remove any worktree/`agent/<task_id>` branch, delete OpenCode sessions, and mark `cleaned_up: true` (clearing `SessionStart`/`Stop` nudges). `opencode_cancel({ task_id, cleanup_worktree? })` interrupts active work (checkpointing uncommitted worktree changes only when `cleanup_worktree: false` and verification did not fail) while leaving branch/session deletion and `cleaned_up: true` to `opencode_cleanup`.
 
-All tasks run in a single shared local daemon (`bridge.sock`, mode `0600`, `cwd: stateDir` inside `0700` state dir under `OPENCODE_OFFLOAD_STATE_DIR` / `PLUGIN_DATA` / `$XDG_STATE_HOME/opencode-offload`). On plugin upgrade, `build_fingerprint` mismatch automatically recycles an idle daemon; if tasks are active, `opencode_status` flags `daemon_version_mismatch: true` without interrupting work.
-- **Southbound capability probe (`DriverCaps`):** Missing OpenCode experimental routes enter southbound conservative mode (`conservative_mode: true`, `caps_degraded[]`) while preserving reactive background wakeups.
-- **`opencode_attach({ task_id })`:** Rebinds ownership after `/resume`, `/compact`, or `detached: true` launch and reconciles pending escalations live. Cross-workspace access is strictly denied.
-- **Hooks:** Pure file-read, fail-open `SessionStart`, debounced `PreInvocation`, and `Stop` (`stop-gate.sh` skips plain-running `detached: true` tasks while nudging escalated or completed-unlanded tasks).
+**Step 5 Completion:** task landed or intentionally abandoned, and `opencode_cleanup` confirmed `cleaned_up: true` with zero worktree/branch/session residue.
+
+## Tool & Resource Index
+
+- **Eager (5):** `opencode_run`, `opencode_reply_await`, `opencode_await`, `opencode_status`, `opencode_cancel`.
+- **Lazy (11):** `opencode_start`, `opencode_respond`, `opencode_read_artifact`, `opencode_cleanup`, `opencode_attach`, `opencode_land`, `opencode_poll`, `opencode_steer`, `opencode_continue`, `opencode_ask`, `opencode_models` (`opencode_run`, `opencode_reply_await`, `opencode_await` use `background: "always"`; the other 13 use `background: "off"`).
+- **Resources (7):** `opencode://tasks/{task_id}/receipt`, `opencode://tasks/{task_id}/patch`, `opencode://tasks/{task_id}/events`, `opencode://tasks/{task_id}/output`, `opencode://tasks/{task_id}/transcript`, `opencode://tasks/{task_id}/verify/{index}`, `opencode://blackboard/{key}`. `resources/list` scopes to the latest 50 workspace tasks; `opencode_read_artifact` is the portable pagination fallback.
+
+## Runtime Mechanics
+
+Shared local daemon (`bridge.sock`, `0600`) automatically recycles on `build_fingerprint` mismatch when idle, or flags `daemon_version_mismatch: true` on `opencode_status` when active without interrupting tasks; missing OpenCode experimental routes enter southbound `conservative_mode: true` (`caps_degraded[]`) while keeping reactive wakeups; all three fail-open, zero-network local-file hooks (`SessionStart`/`PreInvocation`/`Stop`) read `status.json`, `PreInvocation` atomically writes a local debounce marker, and `stop-gate.sh` nudges escalated, completed-unlanded, and unawaited non-detached `running` tasks while skipping plain-running `detached: true` tasks.

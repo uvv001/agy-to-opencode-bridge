@@ -1,4 +1,4 @@
-# opencode-offload (v0.1.4)
+# opencode-offload (v0.1.5)
 
 Antigravity plugin that safely offloads coding, refactoring, research, review,
 and verification tasks to a **loopback OpenCode v2 bridge** (`v2.5.x–2.6.x`)
@@ -37,16 +37,20 @@ installs standalone without modifying any other user skills.
    (If you previously used a repo-local `.agents/plugins/opencode-offload`
    symlink during development, remove that symlink after installing globally so
    hooks and MCP servers do not load twice.)
-3. **Configure default OpenCode models** (optional interactive setup):
-   ```sh
-   pnpm run configure
-   ```
-   This queries your local OpenCode v2 model catalog and writes
-   `~/.config/opencode-offload/config.json` (mode `0600`) with `default_model`
-   (and optional `review_model` / `fallback_models`). You can also set
-   `OPENCODE_OFFLOAD_DEFAULT_MODEL`, pass `OPENCODE_OFFLOAD_CONFIG_FILE`, or
-   specify `model` per call after discovering slugs via `opencode_models`. If no
-   default is configured, tasks fail closed unless `model` is explicitly passed.
+3. **Configure allowed models & routing rules (agent-driven, zero CLI scripts):**
+   In any Antigravity session, start using the bridge or ask Antigravity to
+   configure `opencode-offload`. While unconfigured (`configured: false`), the
+   bridge prompts the leading agent to activate the bundled
+   [`opencode-offload-configure`](skills/opencode-offload-configure/SKILL.md)
+   skill, which discovers your live OpenCode models, interviews you in human
+   display names and effort terms, confirms the proposed allowlist and
+   plain-English `routing_instructions`, and writes
+   `~/.config/opencode-offload/config.json` (mode `0600`).
+   - `allowed_models` is hard-enforced fail-closed by the bridge (base
+     `provider/model` entries allow any valid `#variant`; pinned
+     `provider/model#variant` entries restrict the effort).
+   - `OPENCODE_OFFLOAD_DEFAULT_MODEL` and `OPENCODE_OFFLOAD_CONFIG_FILE` remain
+     supported for headless/CI overrides.
 4. **Upgrade in place** after pulling changes:
    ```sh
    pnpm run build:plugin
@@ -73,10 +77,13 @@ installs standalone without modifying any other user skills.
   actionable error without creating `.offload` directories or mutating
   `workspaces.json`.
 
-## Skills (2)
+## Skills (3)
 
 - [`skills/opencode-offload/SKILL.md`](skills/opencode-offload/SKILL.md) — low-level
   MCP tool, resource, verification, and daemon lifecycle playbook.
+- [`skills/opencode-offload-configure/SKILL.md`](skills/opencode-offload-configure/SKILL.md) — interactive
+  agent-driven setup for `allowed_models`, `default_model`, and plain-English
+  `routing_instructions` in `~/.config/opencode-offload/config.json`.
 - [`skills/hybrid-orchestrator/SKILL.md`](skills/hybrid-orchestrator/SKILL.md) — standalone
   hybrid AGY↔OpenCode orchestration workflow, Orchestrator Ownership Rule,
   dual-quota routing, and two-tier cross-family review funnel with sibling
@@ -98,8 +105,10 @@ Configured in `mcp_config.json` (`node ${PLUGIN_ROOT}/dist/bridge-server.js`).
   (`<=30 s`, `<=900`-char redacted cap, interrupt-before-archive, zero primary
   history mutation).
 - `opencode_models` returns a safe-field live OpenCode catalog (stripping
-  internal headers/credentials) plus passive workspace-scoped `429` vs `401`
-  provider health.
+  internal headers/credentials), configured `allowed_models` /
+  `routing_instructions` (filtering to allowed models unless `include_all: true`,
+  or returning `setup_hint` when unconfigured), plus passive workspace-scoped
+  `429` vs `401` provider health.
 - Escalations (`needs_permission` / `needs_input` / Tier A ask-tickets) resolve
   via `opencode_reply_await` (with optional verified-safe `widen_globs` on
   non-readonly approvals) and are bounded by restart-safe `max_escalations`.

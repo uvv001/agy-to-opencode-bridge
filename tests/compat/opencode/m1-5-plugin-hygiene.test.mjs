@@ -70,9 +70,9 @@ function walkFiles(rootDir, extensions) {
   return files;
 }
 
-test("plugin.json declares version 0.1.4 with non-empty keywords and suggestedPrompts", () => {
+test("plugin.json declares version 0.1.5 with non-empty keywords and suggestedPrompts", () => {
   const plugin = readJson(path.join(pluginRoot, "plugin.json"));
-  assert.equal(plugin.version, "0.1.4");
+  assert.equal(plugin.version, "0.1.5");
   assert.ok(Array.isArray(plugin.keywords) && plugin.keywords.length > 0, "keywords must be a non-empty array");
   assert.ok(
     Array.isArray(plugin.suggestedPrompts) && plugin.suggestedPrompts.length > 0,
@@ -127,15 +127,16 @@ test("mcp_config.json defines all 16 tools with exact eager/lazy split and no go
   assert.equal(hasBlockedKey(config), false, "config must contain zero google_credentials or OAuth blocks");
 });
 
-test("v0.1.4 skills, 3 hybrid references, 7 MCP resource templates, and README are complete with valid links", () => {
+test("v0.1.5 skills, 3 hybrid references, 7 MCP resource templates, and README are complete with valid links", () => {
   const toolsTs = fs.readFileSync(path.join(bridgeSrcRoot, "tools.ts"), "utf8");
   const stateDirTs = fs.readFileSync(path.join(bridgeSrcRoot, "state-dir.ts"), "utf8");
   const clientMcpTs = fs.readFileSync(path.join(bridgeSrcRoot, "client-mcp.ts"), "utf8");
   const worktreeTs = fs.readFileSync(path.join(bridgeSrcRoot, "worktree.ts"), "utf8");
-  assert.match(toolsTs, /SERVER_VERSION\s*=\s*"0\.1\.4"/, "tools.ts SERVER_VERSION must be 0.1.4");
-  assert.match(stateDirTs, /DAEMON_VERSION\s*=\s*"0\.1\.4"/, "state-dir.ts DAEMON_VERSION must be 0.1.4");
-  assert.match(clientMcpTs, /CLIENT_MCP_SERVER_VERSION\s*=\s*"0\.1\.4"/, "client-mcp.ts CLIENT_MCP_SERVER_VERSION must be 0.1.4");
-  assert.ok(worktreeTs.includes("opencode-offload/0.1.4"), "worktree.ts trailer must be opencode-offload/0.1.4");
+  assert.match(toolsTs, /SERVER_VERSION\s*=\s*"0\.1\.5"/, "tools.ts SERVER_VERSION must be 0.1.5");
+  assert.match(stateDirTs, /DAEMON_VERSION\s*=\s*"0\.1\.5"/, "state-dir.ts DAEMON_VERSION must be 0.1.5");
+  assert.match(clientMcpTs, /CLIENT_MCP_SERVER_VERSION\s*=\s*"0\.1\.5"/, "client-mcp.ts CLIENT_MCP_SERVER_VERSION must be 0.1.5");
+  assert.ok(worktreeTs.includes("opencode-offload/0.1.5"), "worktree.ts trailer must be opencode-offload/0.1.5");
+  assert.ok(!worktreeTs.includes("opencode-offload/0.1.4"), "worktree.ts must not retain 0.1.4 trailer");
   assert.ok(!worktreeTs.includes("opencode-offload/0.4.0"), "worktree.ts must not retain 0.4.0 trailer");
   assert.ok(!worktreeTs.includes("opencode-offload/0.3.0"), "worktree.ts must not retain 0.3.0 trailer");
   assert.ok(!worktreeTs.includes("opencode-offload/0.2.0"), "worktree.ts must not retain 0.2.0 trailer");
@@ -144,6 +145,7 @@ test("v0.1.4 skills, 3 hybrid references, 7 MCP resource templates, and README a
   }
 
   const offloadSkillPath = path.join(pluginRoot, "skills", "opencode-offload", "SKILL.md");
+  const configureSkillPath = path.join(pluginRoot, "skills", "opencode-offload-configure", "SKILL.md");
   const hybridSkillPath = path.join(pluginRoot, "skills", "hybrid-orchestrator", "SKILL.md");
   const refFiles = [
     "contract-cookbook.md",
@@ -152,16 +154,28 @@ test("v0.1.4 skills, 3 hybrid references, 7 MCP resource templates, and README a
   ].map((name) => path.join(pluginRoot, "skills", "hybrid-orchestrator", "references", name));
   const readmePath = path.join(pluginRoot, "README.md");
 
-  for (const requiredPath of [offloadSkillPath, hybridSkillPath, ...refFiles, readmePath]) {
-    assert.ok(fs.existsSync(requiredPath), `missing v0.1.4 file: ${path.relative(repoRoot, requiredPath)}`);
+  for (const requiredPath of [offloadSkillPath, configureSkillPath, hybridSkillPath, ...refFiles, readmePath]) {
+    assert.ok(fs.existsSync(requiredPath), `missing v0.1.5 file: ${path.relative(repoRoot, requiredPath)}`);
   }
 
   const offloadSkill = fs.readFileSync(offloadSkillPath, "utf8");
+  const configureSkill = fs.readFileSync(configureSkillPath, "utf8");
   const hybridSkill = fs.readFileSync(hybridSkillPath, "utf8");
   const readme = fs.readFileSync(readmePath, "utf8");
 
   assert.match(offloadSkill, /^---[\s\S]*?^name:\s*opencode-offload\b[\s\S]*?^---/m);
+  assert.match(configureSkill, /^---[\s\S]*?^name:\s*opencode-offload-configure\b[\s\S]*?^---/m);
   assert.match(hybridSkill, /^---[\s\S]*?^name:\s*hybrid-orchestrator\b[\s\S]*?^---/m);
+  assert.ok(configureSkill.includes("allowed_models"), "configure SKILL.md must document allowed_models");
+  assert.ok(configureSkill.includes("routing_instructions"), "configure SKILL.md must document routing_instructions");
+  assert.ok(
+    offloadSkill.includes("../opencode-offload-configure/SKILL.md"),
+    "opencode-offload SKILL.md must link to the configure skill",
+  );
+  assert.ok(
+    hybridSkill.includes("../opencode-offload-configure/SKILL.md"),
+    "hybrid-orchestrator SKILL.md must link to the configure skill",
+  );
   assert.match(hybridSkill, /Orchestrator Ownership Rule/i);
   assert.ok(hybridSkill.includes("references/contract-cookbook.md"));
   assert.ok(hybridSkill.includes("references/model-routing.md"));
@@ -175,7 +189,7 @@ test("v0.1.4 skills, 3 hybrid references, 7 MCP resource templates, and README a
     assert.ok(offloadSkill.includes(template), `opencode-offload SKILL.md must document ${template}`);
   }
   assert.ok(readme.includes("opencode://blackboard/{key}"), "README.md must document blackboard resource");
-  assert.ok(readme.includes("v0.1.4"), "README.md must declare v0.1.4");
+  assert.ok(readme.includes("v0.1.5"), "README.md must declare v0.1.5");
 
   // Validate relative markdown links across all plugin markdown files.
   const pluginMdFiles = walkFiles(pluginRoot, new Set([".md"]));
@@ -194,7 +208,7 @@ test("v0.1.4 skills, 3 hybrid references, 7 MCP resource templates, and README a
   assert.deepEqual(brokenLinks, [], `broken relative markdown links in plugin: ${brokenLinks.join(", ")}`);
 });
 
-test("rules/opencode-offload.md declares model_decision trigger and all 6 contract rules", () => {
+test("rules/opencode-offload.md declares model_decision trigger and all 7 contract rules", () => {
   const rulePath = path.join(pluginRoot, "rules", "opencode-offload.md");
   assert.ok(fs.existsSync(rulePath), "rules/opencode-offload.md must exist");
   const text = fs.readFileSync(rulePath, "utf8");
@@ -211,9 +225,24 @@ test("rules/opencode-offload.md declares model_decision trigger and all 6 contra
   assert.match(text, /explicit/i);
   assert.match(text, /git merge|cherry-pick|opencode_land/);
   assert.match(text, /architecture/i, "must codify Orchestrator Ownership boundary");
+  assert.match(
+    text,
+    /^7\.\s+.*opencode-offload-configure/m,
+    "rule 7 must direct agents to activate the opencode-offload-configure skill",
+  );
+  const numbered = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => /^\d+\.\s/.test(line));
+  assert.equal(numbered.length, 7, `rules contract must be exactly 7 numbered lines: ${JSON.stringify(numbered)}`);
 });
 
-test("all 3 plugin scripts are executable and zero agy spawns exist across src/bridge and plugins/opencode-offload", () => {
+test("all 3 plugin scripts are executable, root configure script is removed, and zero agy spawns exist across src/bridge and plugins/opencode-offload", () => {
+  assert.equal(
+    fs.existsSync(path.join(scriptsRoot, "configure.ts")),
+    false,
+    "scripts/configure.ts must not exist (scriptless config v0.1.5)",
+  );
   const scriptsDir = path.join(pluginRoot, "scripts");
   const entries = fs.readdirSync(scriptsDir, { withFileTypes: true }).filter((entry) => entry.isFile());
   assert.equal(entries.length, 3, "expected exactly 3 scripts in plugins/opencode-offload/scripts");
@@ -427,7 +456,7 @@ test("dist/ exists, fingerprint matches build-info + plugin version, zero escape
   const buildInfo = readJson(path.join(distDir, "build-info.json"));
   const plugin = readJson(path.join(pluginRoot, "plugin.json"));
   assert.equal(buildInfo.version, plugin.version, "build-info version must match plugin.json version");
-  assert.equal(buildInfo.version, "0.1.4");
+  assert.equal(buildInfo.version, "0.1.5");
   assert.equal(
     buildInfo.build_fingerprint,
     distFingerprint(distDir),

@@ -11,6 +11,7 @@ import { redactSecrets } from "./env.ts";
 import { loadServiceInfo, OpenCodeClient } from "./opencode.ts";
 import {
   ensureStateDir,
+  loadBridgeConfig,
   readDaemonLock,
   readProcStartTime,
   releaseDaemonLock,
@@ -18,11 +19,11 @@ import {
   pruneWorkspaceRegistry,
   removeStaleSocket,
   resolveBuildFingerprint,
-  resolveConfiguredDefaultModel,
   resolveDaemonVersion,
   resolveStateDir,
   socketPathFor,
   tryAcquireDaemonLock,
+  UNCONFIGURED_SETUP_HINT,
   writeServiceFileAtomic,
   writeStatusFileAtomic,
   DAEMON_VERSION,
@@ -709,16 +710,36 @@ export class BridgeDaemon {
         return asOkResult(wake);
       }
       case "opencode_status": {
+        if (args.task_id !== undefined && typeof args.task_id !== "string") {
+          throw new Error("task_id must be a string");
+        }
         const taskId =
           typeof args.task_id === "string" && args.task_id.trim() ? args.task_id.trim() : undefined;
         const capsNow = await this.tm.getDriverCaps().catch(() => null);
-        const meta = {
+        const loadedConfig = loadBridgeConfig(this.stateDir);
+        const meta: Record<string, unknown> = {
           daemon_pid: process.pid,
           daemon_version: this.daemonVersion,
           build_fingerprint: this.buildFingerprint,
           max_parallel: this.maxParallel,
           active_count: this.tm.activeCount(),
-          default_model: resolveConfiguredDefaultModel(this.stateDir),
+          configured: loadedConfig.status === "ok" ? loadedConfig.configured : false,
+          default_model:
+            loadedConfig.status === "ok" ? loadedConfig.defaultModel : null,
+          config_path: loadedConfig.configPathLabel,
+          allowed_models:
+            loadedConfig.status === "ok" ? loadedConfig.allowedModels : [],
+          routing_instructions:
+            loadedConfig.status === "ok" && loadedConfig.routingInstructions !== null
+              ? redactSecrets(loadedConfig.routingInstructions, { replaceHome: true })
+              : null,
+          ...(loadedConfig.status === "error"
+            ? {
+                config_error: redactSecrets(loadedConfig.error, { replaceHome: true }),
+              }
+            : !loadedConfig.configured
+              ? { setup_hint: UNCONFIGURED_SETUP_HINT }
+              : {}),
           state_dir: safeStateDirLabel(this.stateDir),
           ...(capsNow
             ? {
@@ -902,8 +923,16 @@ export class BridgeDaemon {
           }
           refresh = args.refresh;
         }
+        let includeAll = false;
+        if (args.include_all !== undefined) {
+          if (typeof args.include_all !== "boolean") {
+            throw new Error("include_all must be a boolean");
+          }
+          includeAll = args.include_all;
+        }
         const payload = await this.tm.listModels({
           refresh,
+          include_all: includeAll,
           workspace: ctx.callerWorkspace,
           ...(ctx.signal ? { signal: ctx.signal } : {}),
         });

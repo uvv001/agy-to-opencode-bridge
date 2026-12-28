@@ -691,8 +691,8 @@ export async function executeLandPlan(params: {
     params.commitMessage && params.commitMessage.trim()
       ? params.commitMessage.trim()
       : strategy === "squash"
-        ? `${taskId}: land ${branch} (squash)\n\nOffloaded-By: opencode-offload/0.1.4`
-        : `Merge branch '${branch}'\n\nOffloaded-By: opencode-offload/0.1.4`;
+        ? `${taskId}: land ${branch} (squash)\n\nOffloaded-By: opencode-offload/0.1.5`
+        : `Merge branch '${branch}'\n\nOffloaded-By: opencode-offload/0.1.5`;
   const identity = await gitCommitIdentityPrefix(repoRoot);
 
   const rollback = async (): Promise<void> => {
@@ -1084,7 +1084,7 @@ export async function snapshotWorktreeDiff(
       }
       const staged = (await runGit(["diff", "--cached", "--name-only"], worktreeDir)).trim();
       if (staged.length > 0) {
-        const message = `opencode-offload(${taskId}): worktree checkpoint\n\nOffloaded-By: opencode-offload/0.1.4`;
+        const message = `opencode-offload(${taskId}): worktree checkpoint\n\nOffloaded-By: opencode-offload/0.1.5`;
         const commitArgs = (await hasGitIdentity(worktreeDir))
           ? ["commit", "-m", message]
           : [

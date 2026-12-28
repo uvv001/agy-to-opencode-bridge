@@ -56,10 +56,15 @@ import {
   type IsolationMode,
 } from "./policy.ts";
 import {
-  readBridgeConfig,
+  CONFIGURE_SKILL_NAME,
+  isCatalogModelAllowed,
+  isModelAllowed,
+  loadBridgeConfig,
   readWorkspaceRegistry,
   recordWorkspaceInRegistry,
-  resolveConfiguredDefaultModel,
+  splitModelSlug,
+  UNCONFIGURED_SETUP_HINT,
+  type BridgeConfigLoadResult,
 } from "./state-dir.ts";
 import {
   DEFAULT_VERIFICATION_TIMEOUT_SECONDS,
@@ -598,30 +603,43 @@ function makeRuntimeTask(state: PersistedTaskState): RuntimeTask {
 }
 
 export function parseModelSlug(
-  slug?: string,
-  defaultModel?: string | null,
+  slug?: unknown,
+  defaultModel?: unknown,
 ): { slug: string; model: ModelRef } {
-  const effective = slug?.trim() || defaultModel?.trim() || "";
-  if (!effective) {
+  if (slug !== undefined && slug !== null && typeof slug !== "string") {
     throw new Error(
-      `No OpenCode model specified and no default_model configured. Pass "model" (discover slugs via opencode_models), set OPENCODE_OFFLOAD_DEFAULT_MODEL, or run "pnpm run configure" to save default_model in ~/.config/opencode-offload/config.json.`,
+      `Invalid model slug: expected a string (got ${typeof slug}); expected provider/model[#variant]`,
     );
   }
-  const hashIdx = effective.indexOf("#");
-  const modelPart = hashIdx === -1 ? effective : effective.slice(0, hashIdx);
-  const variant = hashIdx === -1 ? undefined : effective.slice(hashIdx + 1).trim() || undefined;
-  const slashIdx = modelPart.indexOf("/");
-  if (slashIdx <= 0 || slashIdx >= modelPart.length - 1) {
+  if (
+    defaultModel !== undefined &&
+    defaultModel !== null &&
+    typeof defaultModel !== "string"
+  ) {
     throw new Error(
-      `Invalid model slug "${effective}"; expected provider/model[#variant]`,
+      `Invalid default_model: expected a string (got ${typeof defaultModel}); expected provider/model[#variant]`,
+    );
+  }
+  const rawSlug = typeof slug === "string" ? slug : "";
+  const rawDefault = typeof defaultModel === "string" ? defaultModel : "";
+  const effective = rawSlug.length > 0 ? rawSlug : rawDefault.length > 0 ? rawDefault : "";
+  if (!effective) {
+    throw new Error(
+      `No OpenCode model specified and no default_model configured. Pass "model" (discover slugs via opencode_models), set OPENCODE_OFFLOAD_DEFAULT_MODEL, or activate the "${CONFIGURE_SKILL_NAME}" skill to configure ~/.config/opencode-offload/config.json.`,
+    );
+  }
+  const parts = splitModelSlug(effective);
+  if (!parts) {
+    throw new Error(
+      `Invalid model slug "${redactSecrets(effective, { replaceHome: true })}"; expected provider/model[#variant]`,
     );
   }
   return {
-    slug: effective,
+    slug: parts.base + (parts.variant !== null ? `#${parts.variant}` : ""),
     model: {
-      providerID: modelPart.slice(0, slashIdx),
-      id: modelPart.slice(slashIdx + 1),
-      ...(variant ? { variant } : {}),
+      providerID: parts.provider,
+      id: parts.id,
+      ...(parts.variant !== null ? { variant: parts.variant } : {}),
     },
   };
 }
@@ -1797,15 +1815,88 @@ export class TaskManager {
 
   /* ------------------------- M2-3 model catalog ------------------------- */
 
-  private configuredModelMeta(): Record<string, unknown> {
-    const cfg = readBridgeConfig(this.stateDir);
-    const defaultModel = resolveConfiguredDefaultModel(this.stateDir);
+  /**
+   * Fail-closed policy re-check used before any prompt/session mutation:
+   * corrupt config or a model outside allowed_models throws a redacted error.
+   */
+  private assertTaskModelAllowed(
+    modelSlug: string,
+    preloaded?: BridgeConfigLoadResult,
+  ): void {
+    const loaded = preloaded ?? loadBridgeConfig(this.stateDir);
+    if (loaded.status === "error") {
+      throw new Error(
+        `Refusing task operation: invalid bridge config at ${loaded.configPathLabel} (${redactSecrets(loaded.error, { replaceHome: true })}). Fix ~/.config/opencode-offload/config.json or activate the "${CONFIGURE_SKILL_NAME}" skill.`,
+      );
+    }
+    if (
+      loaded.allowedModels.length > 0 &&
+      !isModelAllowed(modelSlug, loaded.allowedModels)
+    ) {
+      throw new Error(
+        redactSecrets(
+          `Model "${modelSlug}" is not allowed by allowed_models in ${loaded.configPathLabel} (allowed: ${loaded.allowedModels.join(", ")}). Choose an allowed model or activate the "${CONFIGURE_SKILL_NAME}" skill to update ~/.config/opencode-offload/config.json.`,
+          { replaceHome: true },
+        ),
+      );
+    }
+  }
+
+  private buildCatalogPayload(
+    rawModels: SafeModel[],
+    includeAll: boolean,
+    extras: Record<string, unknown>,
+  ): Record<string, unknown> {
+    // Reload config on EVERY return so edits to config.json take effect
+    // immediately even with a warm model-catalog cache (no refresh required).
+    const loaded = loadBridgeConfig(this.stateDir);
+    if (loaded.status === "error") {
+      return {
+        models: includeAll
+          ? rawModels.map((m) => ({ ...m, allowed: false }))
+          : [],
+        filtered_by_allowlist: false,
+        total_catalog_count: rawModels.length,
+        configured: false,
+        config_path: loaded.configPathLabel,
+        default_model: null,
+        allowed_models: [],
+        routing_instructions: null,
+        config_error: redactSecrets(loaded.error, { replaceHome: true }),
+        ...extras,
+      };
+    }
+    const allowedModels = loaded.allowedModels;
+    const annotated = rawModels.map((m) => ({
+      ...m,
+      allowed:
+        allowedModels.length === 0 ? true : isCatalogModelAllowed(m.slug, allowedModels),
+    }));
+    const meta: Record<string, unknown> = {
+      configured: loaded.configured,
+      config_path: loaded.configPathLabel,
+      default_model: loaded.defaultModel,
+      allowed_models: allowedModels,
+      routing_instructions:
+        loaded.routingInstructions !== null
+          ? redactSecrets(loaded.routingInstructions, { replaceHome: true })
+          : null,
+      ...(!loaded.configured ? { setup_hint: UNCONFIGURED_SETUP_HINT } : {}),
+    };
+    if (allowedModels.length > 0 && !includeAll) {
+      return {
+        models: annotated.filter((m) => m.allowed),
+        filtered_by_allowlist: true,
+        total_catalog_count: rawModels.length,
+        ...meta,
+        ...extras,
+      };
+    }
     return {
-      default_model: defaultModel,
-      ...(cfg.review_model ? { review_model: cfg.review_model } : {}),
-      ...(cfg.fallback_models && cfg.fallback_models.length > 0
-        ? { fallback_models: cfg.fallback_models }
-        : {}),
+      models: annotated,
+      total_catalog_count: rawModels.length,
+      ...meta,
+      ...extras,
     };
   }
 
@@ -1816,9 +1907,14 @@ export class TaskManager {
    * `cached: true` with an explicit `error`.
    */
   async listModels(
-    opts: { refresh?: boolean; workspace?: string; signal?: AbortSignal } = {},
+    opts: {
+      refresh?: boolean;
+      include_all?: boolean;
+      workspace?: string;
+      signal?: AbortSignal;
+    } = {},
   ): Promise<Record<string, unknown>> {
-    const configMeta = this.configuredModelMeta();
+    const includeAll = opts.include_all === true;
     const makeAbortError = (): Error => {
       const err = new Error("opencode_models aborted by caller");
       err.name = "AbortError";
@@ -1846,14 +1942,12 @@ export class TaskManager {
       this.modelCatalogCache.models.length > 0 &&
       now - this.modelCatalogCache.atMs < MODEL_CATALOG_TTL_MS
     ) {
-      return {
-        models: this.modelCatalogCache.models,
+      return this.buildCatalogPayload(this.modelCatalogCache.models, includeAll, {
         cached: true,
         fetched_at: new Date(this.modelCatalogCache.atMs).toISOString(),
         cache_ttl_ms: MODEL_CATALOG_TTL_MS,
         provider_health: this.getProviderHealth(opts.workspace),
-        ...configMeta,
-      };
+      });
     }
     if (opts.signal?.aborted) {
       throw makeAbortError();
@@ -1925,25 +2019,21 @@ export class TaskManager {
       }
       const message = redactSecrets(err instanceof Error ? err.message : String(err)).slice(0, 300);
       if (this.modelCatalogCache && this.modelCatalogCache.models.length > 0) {
-        return {
-          models: this.modelCatalogCache.models,
+        return this.buildCatalogPayload(this.modelCatalogCache.models, includeAll, {
           cached: true,
           fetched_at: new Date(this.modelCatalogCache.atMs).toISOString(),
           cache_ttl_ms: MODEL_CATALOG_TTL_MS,
           provider_health: this.getProviderHealth(opts.workspace),
-          ...configMeta,
           error: message,
-        };
+        });
       }
-      return {
-        models: [],
+      return this.buildCatalogPayload([], includeAll, {
         cached: false,
         fetched_at: null,
         cache_ttl_ms: MODEL_CATALOG_TTL_MS,
         provider_health: this.getProviderHealth(opts.workspace),
-        ...configMeta,
         error: message,
-      };
+      });
     } finally {
       if (callerSignal && onAbort) {
         callerSignal.removeEventListener("abort", onAbort);
@@ -1955,55 +2045,45 @@ export class TaskManager {
       if (models.length === 0) {
         // Never poison the cache with an empty catalog.
         if (this.modelCatalogCache && this.modelCatalogCache.models.length > 0) {
-          return {
-            models: this.modelCatalogCache.models,
+          return this.buildCatalogPayload(this.modelCatalogCache.models, includeAll, {
             cached: true,
             fetched_at: new Date(this.modelCatalogCache.atMs).toISOString(),
             cache_ttl_ms: MODEL_CATALOG_TTL_MS,
             provider_health: this.getProviderHealth(opts.workspace),
-            ...configMeta,
-          };
+          });
         }
-        return {
-          models: [],
+        return this.buildCatalogPayload([], includeAll, {
           cached: false,
           fetched_at: new Date(fetchedAt).toISOString(),
           cache_ttl_ms: MODEL_CATALOG_TTL_MS,
           provider_health: this.getProviderHealth(opts.workspace),
-          ...configMeta,
-        };
+        });
       }
       this.modelCatalogCache = { atMs: fetchedAt, models };
-      return {
-        models,
+      return this.buildCatalogPayload(models, includeAll, {
         cached: false,
         fetched_at: new Date(fetchedAt).toISOString(),
         cache_ttl_ms: MODEL_CATALOG_TTL_MS,
         provider_health: this.getProviderHealth(opts.workspace),
-        ...configMeta,
-      };
+      });
     } catch (err) {
       const message = redactSecrets(err instanceof Error ? err.message : String(err)).slice(0, 300);
       if (this.modelCatalogCache && this.modelCatalogCache.models.length > 0) {
-        return {
-          models: this.modelCatalogCache.models,
+        return this.buildCatalogPayload(this.modelCatalogCache.models, includeAll, {
           cached: true,
           fetched_at: new Date(this.modelCatalogCache.atMs).toISOString(),
           cache_ttl_ms: MODEL_CATALOG_TTL_MS,
           provider_health: this.getProviderHealth(opts.workspace),
-          ...configMeta,
           error: message,
-        };
+        });
       }
-      return {
-        models: [],
+      return this.buildCatalogPayload([], includeAll, {
         cached: false,
         fetched_at: null,
         cache_ttl_ms: MODEL_CATALOG_TTL_MS,
         provider_health: this.getProviderHealth(opts.workspace),
-        ...configMeta,
         error: message,
-      };
+      });
     }
   }
 
@@ -2244,6 +2324,7 @@ export class TaskManager {
     if (!s.session_id) {
       throw new Error(`Task "${taskId}" has no OpenCode session to ask`);
     }
+    this.assertTaskModelAllowed(s.model_slug);
     const timeoutMs = Math.min(
       ASK_DEADLINE_MS,
       Math.max(1, Math.floor(opts.deadlineMs ?? ASK_DEADLINE_MS)),
@@ -5792,6 +5873,19 @@ export class TaskManager {
       throw new Error("goal is required");
     }
 
+    // Policy enforcement happens BEFORE task-slot reservation or any
+    // worktree/session/artifact side effects. A corrupt or symlinked
+    // config.json fails closed; allowed_models is hard-enforced.
+    const loadedConfig = loadBridgeConfig(this.stateDir);
+    if (loadedConfig.status === "error") {
+      this.assertTaskModelAllowed("", loadedConfig);
+    }
+    const { slug: modelSlug, model } = parseModelSlug(
+      input.model,
+      loadedConfig.status === "ok" ? loadedConfig.defaultModel : null,
+    );
+    this.assertTaskModelAllowed(modelSlug, loadedConfig);
+
     const taskId = input.task_id?.trim() || generateTaskId();
     assertSafeTaskId(taskId);
     // B1 TOCTOU fix: synchronous slot reservation BEFORE any await. The
@@ -5915,10 +6009,6 @@ export class TaskManager {
       "changes.patch",
     ]);
 
-    const { slug: modelSlug, model } = parseModelSlug(
-      input.model,
-      resolveConfiguredDefaultModel(this.stateDir),
-    );
     // Always UNION custom globs with the defaults; never replace them.
     const forbiddenGlobs = normalizeGlobs(input.forbidden_globs);
     const allowManifests = Boolean(input.allow_manifests);
@@ -6301,8 +6391,10 @@ export class TaskManager {
       } catch {
         // best-effort escalation cleanup during rollback
       }
-      await this.client.interrupt(session.id).catch(() => undefined);
-      await this.client.deleteSession(session.id).catch(() => undefined);
+      if (session) {
+        await this.client.interrupt(session.id).catch(() => undefined);
+        await this.client.deleteSession(session.id).catch(() => undefined);
+      }
       if (clientMcpLeaseLocation && this.clientMcp) {
         task.clientMcpLeaseLocation = undefined;
         try {
@@ -6597,6 +6689,7 @@ export class TaskManager {
     if (!task) {
       throw new Error(`Unknown task_id "${taskId}"`);
     }
+    this.assertTaskModelAllowed(task.state.model_slug);
     return this.withTaskLock(task, async () => {
       const s = task.state;
       if (s.status === "rejected" || !s.session_id) {
@@ -6683,6 +6776,9 @@ export class TaskManager {
     hasAutoFixOpt: boolean,
     continueAutoFixAttempts: 0 | 1,
   ): Promise<Record<string, unknown>> {
+    // Continue is also policy-enforced fail-closed: corrupt config or a
+    // now-disallowed model must never dispatch a continuation prompt.
+    this.assertTaskModelAllowed(task.state.model_slug);
     return this.trackActiveOperation(() =>
       this.continueTaskLockedInner(task, trimmed, validatedWakeOn, opts, hasAutoFixOpt, continueAutoFixAttempts),
     );
@@ -7051,6 +7147,21 @@ export class TaskManager {
     }
     const found = this.findEscalation(task, input.escalation_id);
     const esc = found?.esc;
+    // Only a pure native blocking permission reject or native form cancel
+    // bypasses the allowlist re-check. Any steer text or widen_globs keeps the
+    // respond fail-closed against a revoked model / corrupt config.
+    const hasSteer =
+      typeof input.steer_message === "string" && input.steer_message.trim().length > 0;
+    const isNativeRejectOrCancel =
+      !hasSteer &&
+      input.widen_globs === undefined &&
+      ((esc?.kind === "permission" && input.decision === "reject") ||
+        (esc?.kind === "form" &&
+          Boolean(input.cancel_message) &&
+          input.answer === undefined));
+    if (!isNativeRejectOrCancel) {
+      this.assertTaskModelAllowed(task.state.model_slug);
+    }
     let widenApplied: string[] | undefined;
     if (input.widen_globs !== undefined && !esc) {
       throw new Error(`widen_globs is only valid when approving a pending permission on task "${taskId}"`);

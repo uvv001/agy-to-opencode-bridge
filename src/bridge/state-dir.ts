@@ -3,8 +3,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { redactSecrets } from "./env.ts";
 
-export const DAEMON_VERSION = "0.1.4";
+export const DAEMON_VERSION = "0.1.5";
 export const SOCKET_FILENAME = "bridge.sock";
 export const LOCK_FILENAME = "daemon.lock";
 export const STATUS_FILENAME = "status.json";
@@ -745,11 +746,135 @@ export function writeServiceFileAtomic(stateDir: string, payload: Record<string,
   }
 }
 
+export const MAX_ROUTING_INSTRUCTIONS_CHARS = 2000;
+export const MAX_ALLOWED_MODELS = 64;
+export const MAX_CONFIG_BYTES = 64 * 1024;
+export const CONFIGURE_SKILL_NAME = "opencode-offload-configure";
+export const UNCONFIGURED_SETUP_HINT =
+  `No OpenCode model configuration found. Activate the "${CONFIGURE_SKILL_NAME}" skill to configure ~/.config/opencode-offload/config.json, or set OPENCODE_OFFLOAD_DEFAULT_MODEL.`;
+
 export interface BridgeUserConfig {
+  allowed_models?: string[];
   default_model?: string;
-  review_model?: string;
-  fallback_models?: string[];
+  routing_instructions?: string;
   updated_at?: string;
+}
+
+export interface BridgeConfigOk {
+  status: "ok";
+  configured: boolean;
+  config: BridgeUserConfig;
+  configPath: string;
+  configPathLabel: string;
+  defaultModel: string | null;
+  allowedModels: string[];
+  routingInstructions: string | null;
+}
+
+export interface BridgeConfigError {
+  status: "error";
+  configured: false;
+  configPath: string;
+  configPathLabel: string;
+  error: string;
+}
+
+export type BridgeConfigLoadResult = BridgeConfigOk | BridgeConfigError;
+
+const MODEL_SLUG_FORBIDDEN_RE = /[\s\u0000-\u001f\u007f-\u009f]/;
+
+export interface SplitModelSlug {
+  /** Full `provider/model[/subpath...]` base without `#variant`. */
+  base: string;
+  provider: string;
+  /** Model id after the first `/` (may itself contain `/`). */
+  id: string;
+  variant: string | null;
+}
+
+/**
+ * Strict model slug parser shared by config validation and task launch:
+ * `provider/model[/subpath...][#variant]`.
+ * Rejects non-strings, whitespace/control chars, empty segments, leading or
+ * trailing slashes, `..`, trailing `#`, empty variants, and duplicate `#`.
+ * Slash-bearing model ids after the first `/` are allowed.
+ */
+export function splitModelSlug(slug: unknown): SplitModelSlug | null {
+  if (typeof slug !== "string" || slug.length === 0) return null;
+  if (MODEL_SLUG_FORBIDDEN_RE.test(slug)) return null;
+  if (slug.includes("..")) return null;
+  const hashParts = slug.split("#");
+  if (hashParts.length > 2) return null;
+  const base = hashParts[0] ?? "";
+  let variant: string | null = null;
+  if (hashParts.length === 2) {
+    const rawVariant = hashParts[1] ?? "";
+    if (!rawVariant || rawVariant.includes("/")) return null;
+    variant = rawVariant;
+  }
+  if (!base || base.startsWith("/") || base.endsWith("/")) return null;
+  const segments = base.split("/");
+  if (segments.length < 2 || segments.some((seg) => seg.length === 0)) return null;
+  const provider = segments[0]!;
+  const id = segments.slice(1).join("/");
+  if (!provider || !id) return null;
+  return { base, provider, id, variant };
+}
+
+export function isValidModelSlug(value: unknown): value is string {
+  return splitModelSlug(value) !== null;
+}
+
+/**
+ * Policy check for a concrete model slug (`provider/model[#variant]`).
+ * Empty allowlist permits everything (unconfigured). An allowlist entry
+ * without `#variant` matches any valid variant (or none) for that provider/model;
+ * an entry with `#variant` pins that exact provider/model + exact variant.
+ */
+export function isModelAllowed(
+  modelSlug: string,
+  allowedModels: readonly string[] | undefined | null,
+): boolean {
+  if (!allowedModels || allowedModels.length === 0) return true;
+  const target = splitModelSlug(modelSlug);
+  if (!target) return false;
+  for (const entry of allowedModels) {
+    const rule = splitModelSlug(entry);
+    if (!rule || rule.base !== target.base) continue;
+    if (rule.variant === null) return true;
+    if (target.variant === rule.variant) return true;
+  }
+  return false;
+}
+
+/**
+ * Policy check for a catalog provider/model base slug. True when the allowlist
+ * is empty or contains at least one entry (pinned or unpinned) for that base slug.
+ */
+export function isCatalogModelAllowed(
+  baseSlug: string,
+  allowedModels: readonly string[] | undefined | null,
+): boolean {
+  if (!allowedModels || allowedModels.length === 0) return true;
+  const target = splitModelSlug(baseSlug);
+  if (!target) return false;
+  return allowedModels.some((entry) => {
+    const rule = splitModelSlug(entry);
+    return rule !== null && rule.base === target.base;
+  });
+}
+
+export function formatConfigPathLabel(filePath: string): string {
+  const resolved = path.resolve(filePath);
+  const rawHome = os.homedir();
+  const home = rawHome ? path.resolve(rawHome) : "";
+  if (home && home !== path.sep) {
+    if (resolved === home) return "~";
+    if (resolved.startsWith(`${home}${path.sep}`)) {
+      return `~${resolved.slice(home.length)}`;
+    }
+  }
+  return resolved;
 }
 
 /** Default user config path (`$XDG_CONFIG_HOME/opencode-offload/config.json` or `~/.config/opencode-offload/config.json`). */
@@ -773,7 +898,7 @@ export function configPathFor(stateDir: string): string {
 /**
  * Candidate config.json paths in precedence order:
  * 1. `OPENCODE_OFFLOAD_CONFIG_FILE` (exclusive when explicitly set).
- * 2. `<stateDir>/config.json` (when `stateDir` is provided).
+ * 2. `<stateDir>/config.json` (explicit stateDir or `OPENCODE_OFFLOAD_STATE_DIR`).
  * 3. `$XDG_CONFIG_HOME/opencode-offload/config.json` (default `~/.config/opencode-offload/config.json`),
  *    only when `OPENCODE_OFFLOAD_STATE_DIR` is NOT set so isolated test runs stay hermetic.
  */
@@ -786,10 +911,12 @@ export function resolveConfigCandidates(
     return [path.resolve(explicit)];
   }
   const out: string[] = [];
-  if (stateDir && stateDir.trim()) {
-    out.push(configPathFor(path.resolve(stateDir)));
-  }
   const isolatedStateOverride = env.OPENCODE_OFFLOAD_STATE_DIR?.trim();
+  const effectiveStateDir =
+    stateDir && stateDir.trim() ? stateDir : isolatedStateOverride;
+  if (effectiveStateDir) {
+    out.push(configPathFor(path.resolve(effectiveStateDir)));
+  }
   if (!isolatedStateOverride) {
     const xdgPath = resolveDefaultConfigPath(env);
     if (!out.includes(xdgPath)) {
@@ -799,40 +926,185 @@ export function resolveConfigCandidates(
   return out;
 }
 
-function readSingleConfigFile(filePath: string): BridgeUserConfig | null {
-  let fd: number | null = null;
+type RawConfigRead =
+  | { kind: "missing" }
+  | { kind: "ok"; config: BridgeUserConfig }
+  | { kind: "error"; error: string };
+
+const ALLOWED_CONFIG_KEYS = new Set([
+  "allowed_models",
+  "default_model",
+  "routing_instructions",
+  "updated_at",
+]);
+
+function sanitizeConfigErrorText(filePath: string, text: string): string {
+  const resolved = path.resolve(filePath);
+  const label = formatConfigPathLabel(resolved);
+  let out = redactSecrets(text, { replaceHome: true }) as string;
+  out = out.split(resolved).join(label);
+  out = out.split(filePath).join(label);
+  return out;
+}
+
+function parseConfigObject(parsed: unknown): { config?: BridgeUserConfig; error?: string } {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { error: "config root must be a JSON object" };
+  }
+  const obj = parsed as Record<string, unknown>;
+  const unknownKeys = Object.keys(obj).filter((key) => !ALLOWED_CONFIG_KEYS.has(key));
+  if (unknownKeys.length > 0) {
+    return {
+      error: `unknown top-level config key(s): ${unknownKeys
+        .map((key) => redactSecrets(JSON.stringify(key), { replaceHome: true }))
+        .join(", ")}`,
+    };
+  }
+  const out: BridgeUserConfig = {};
+  let allowedModels: string[] = [];
+  if (obj.allowed_models !== undefined) {
+    if (!Array.isArray(obj.allowed_models)) {
+      return { error: "allowed_models must be an array of model slugs" };
+    }
+    if (obj.allowed_models.length === 0) {
+      return { error: "allowed_models must be a non-empty array when specified" };
+    }
+    if (obj.allowed_models.length > MAX_ALLOWED_MODELS) {
+      return {
+        error: `allowed_models must contain between 1 and ${MAX_ALLOWED_MODELS} entries`,
+      };
+    }
+    const cleaned: string[] = [];
+    for (const entry of obj.allowed_models) {
+      if (!isValidModelSlug(entry)) {
+        return {
+          error: `invalid model slug in allowed_models: ${redactSecrets(JSON.stringify(entry), { replaceHome: true })} (expected provider/model[#variant])`,
+        };
+      }
+      cleaned.push(entry);
+    }
+    allowedModels = cleaned;
+    out.allowed_models = cleaned;
+  }
+  if (obj.default_model !== undefined) {
+    if (!isValidModelSlug(obj.default_model)) {
+      return {
+        error: `invalid default_model slug: ${redactSecrets(JSON.stringify(obj.default_model), { replaceHome: true })} (expected provider/model[#variant])`,
+      };
+    }
+    const defaultModel = obj.default_model;
+    if (allowedModels.length > 0 && !isModelAllowed(defaultModel, allowedModels)) {
+      return { error: `default_model "${defaultModel}" is not permitted by allowed_models` };
+    }
+    out.default_model = defaultModel;
+  }
+  if (obj.routing_instructions !== undefined) {
+    if (typeof obj.routing_instructions !== "string") {
+      return { error: "routing_instructions must be a string" };
+    }
+    if (obj.routing_instructions.length > MAX_ROUTING_INSTRUCTIONS_CHARS) {
+      return {
+        error: `routing_instructions exceeds ${MAX_ROUTING_INSTRUCTIONS_CHARS} characters`,
+      };
+    }
+    if (obj.routing_instructions.trim().length > 0) {
+      out.routing_instructions = obj.routing_instructions;
+    }
+  }
+  if (obj.updated_at !== undefined) {
+    if (typeof obj.updated_at !== "string") {
+      return { error: "updated_at must be a valid ISO-8601 date string" };
+    }
+    const updatedAt = obj.updated_at.trim();
+    if (!updatedAt || Number.isNaN(Date.parse(updatedAt))) {
+      return { error: "updated_at must be a valid ISO-8601 date string" };
+    }
+    out.updated_at = updatedAt;
+  }
+  return { config: out };
+}
+
+function readConfigCandidate(filePath: string): RawConfigRead {
+  const label = formatConfigPathLabel(filePath);
+  const fail = (message: string): RawConfigRead => ({
+    kind: "error",
+    error: sanitizeConfigErrorText(filePath, message),
+  });
   try {
-    fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
-    const st = fs.fstatSync(fd);
-    if (!st.isFile() || st.size > 64 * 1024) {
-      return null;
+    const lst = fs.lstatSync(filePath);
+    if (lst.isSymbolicLink()) {
+      return fail(`config path must not be a symlink: ${label}`);
     }
-    const raw = fs.readFileSync(fd, "utf8");
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return {};
+    if (!lst.isFile()) {
+      return fail(`config path must be a regular file: ${label}`);
     }
-    const out: BridgeUserConfig = {};
-    if (typeof parsed.default_model === "string" && parsed.default_model.trim()) {
-      out.default_model = parsed.default_model.trim();
+    if (lst.size > MAX_CONFIG_BYTES) {
+      return fail(`config file exceeds ${MAX_CONFIG_BYTES} bytes: ${label}`);
     }
-    if (typeof parsed.review_model === "string" && parsed.review_model.trim()) {
-      out.review_model = parsed.review_model.trim();
-    }
-    if (Array.isArray(parsed.fallback_models)) {
-      const cleaned = parsed.fallback_models
-        .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
-        .map((v) => v.trim());
-      if (cleaned.length > 0) {
-        out.fallback_models = [...new Set(cleaned)];
+    if (typeof process.getuid === "function") {
+      if (lst.uid !== process.getuid()) {
+        return fail(`config file must be owned by the current user: ${label}`);
+      }
+      if ((lst.mode & 0o002) !== 0) {
+        return fail(`config file must not be world-writable: ${label}`);
       }
     }
-    if (typeof parsed.updated_at === "string" && parsed.updated_at.trim()) {
-      out.updated_at = parsed.updated_at.trim();
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT") return { kind: "missing" };
+    return fail(
+      `unable to inspect config file (${code ?? (err instanceof Error ? err.message : String(err))}): ${label}`,
+    );
+  }
+  let fd: number | null = null;
+  try {
+    try {
+      fd = fs.openSync(
+        filePath,
+        fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0),
+      );
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === "ENOENT") return { kind: "missing" };
+      if (code === "ELOOP" || code === "EMLINK") {
+        return fail(`config path must not be a symlink: ${label}`);
+      }
+      return fail(
+        `unable to open config file (${code ?? (err instanceof Error ? err.message : String(err))}): ${label}`,
+      );
     }
-    return out;
-  } catch {
-    return null;
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) {
+      return fail(`config path must be a regular file: ${label}`);
+    }
+    if (st.size > MAX_CONFIG_BYTES) {
+      return fail(`config file exceeds ${MAX_CONFIG_BYTES} bytes: ${label}`);
+    }
+    if (typeof process.getuid === "function") {
+      if (st.uid !== process.getuid()) {
+        return fail(`config file must be owned by the current user: ${label}`);
+      }
+      if ((st.mode & 0o002) !== 0) {
+        return fail(`config file must not be world-writable: ${label}`);
+      }
+    }
+    const raw = fs.readFileSync(fd, "utf8");
+    if (Buffer.byteLength(raw, "utf8") > MAX_CONFIG_BYTES) {
+      return fail(`config file exceeds ${MAX_CONFIG_BYTES} bytes: ${label}`);
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      return fail(
+        `invalid JSON: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    const parsedResult = parseConfigObject(parsed);
+    if (parsedResult.error) return fail(parsedResult.error);
+    return { kind: "ok", config: parsedResult.config ?? {} };
+  } catch (err) {
+    return fail(err instanceof Error ? err.message : String(err));
   } finally {
     if (fd !== null) {
       try {
@@ -844,91 +1116,278 @@ function readSingleConfigFile(filePath: string): BridgeUserConfig | null {
   }
 }
 
-/** Read user bridge configuration from the highest-precedence existing candidate (fail-safe `{}`). */
+function makeConfigError(configPath: string, error: string): BridgeConfigError {
+  const resolved = path.resolve(configPath);
+  return {
+    status: "error",
+    configured: false,
+    configPath: resolved,
+    configPathLabel: formatConfigPathLabel(resolved),
+    error: sanitizeConfigErrorText(resolved, error),
+  };
+}
+
+function readEnvDefaultModel(
+  env: NodeJS.ProcessEnv,
+): { value: string | null; error?: string } {
+  const raw: unknown = (env as unknown as Record<string, unknown>)[DEFAULT_MODEL_ENV];
+  if (raw === undefined || raw === null || raw === "") {
+    return { value: null };
+  }
+  if (typeof raw !== "string") {
+    return {
+      value: null,
+      error: `invalid ${DEFAULT_MODEL_ENV} slug (expected provider/model[#variant])`,
+    };
+  }
+  if (!isValidModelSlug(raw)) {
+    return {
+      value: null,
+      error: `invalid ${DEFAULT_MODEL_ENV} slug: ${JSON.stringify(raw)} (expected provider/model[#variant])`,
+    };
+  }
+  return { value: raw };
+}
+
+/**
+ * Load user bridge configuration fail-closed while staying hermetic:
+ * - Missing candidates (ENOENT) fall through to the next candidate.
+ * - Any existing but corrupt/symlinked/schema-invalid config returns status
+ *   "error" immediately (never silently dropping allowed_models).
+ * - With no config file, configured is false unless OPENCODE_OFFLOAD_DEFAULT_MODEL
+ *   is set, in which case configured is true with that default.
+ */
+export function loadBridgeConfig(
+  stateDir?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): BridgeConfigLoadResult {
+  const candidates = resolveConfigCandidates(stateDir, env);
+  for (const candidate of candidates) {
+    const read = readConfigCandidate(candidate);
+    if (read.kind === "missing") continue;
+    const configPath = path.resolve(candidate);
+    if (read.kind === "error") {
+      return makeConfigError(configPath, read.error);
+    }
+    const cfg = read.config;
+    const allowedModels = cfg.allowed_models ? [...cfg.allowed_models] : [];
+    const envResult = readEnvDefaultModel(env);
+    if (envResult.error) {
+      return makeConfigError(configPath, envResult.error);
+    }
+    const envDefault = envResult.value;
+    if (
+      envDefault &&
+      allowedModels.length > 0 &&
+      !isModelAllowed(envDefault, allowedModels)
+    ) {
+      return makeConfigError(
+        configPath,
+        `${DEFAULT_MODEL_ENV} "${envDefault}" is not permitted by allowed_models in ${formatConfigPathLabel(configPath)} (allowed: ${allowedModels.join(", ")})`,
+      );
+    }
+    const defaultModel =
+      envDefault || cfg.default_model || allowedModels[0] || null;
+    const configured = Boolean(
+      envDefault || cfg.default_model || allowedModels.length > 0,
+    );
+    return {
+      status: "ok",
+      configured,
+      config: cfg,
+      configPath,
+      configPathLabel: formatConfigPathLabel(configPath),
+      defaultModel,
+      allowedModels,
+      routingInstructions: cfg.routing_instructions ?? null,
+    };
+  }
+  const explicitConfigFile = env[CONFIG_FILE_ENV]?.trim();
+  const isolatedStateOverride = env.OPENCODE_OFFLOAD_STATE_DIR?.trim();
+  const fallbackPath = explicitConfigFile
+    ? path.resolve(explicitConfigFile)
+    : isolatedStateOverride
+      ? configPathFor(path.resolve(isolatedStateOverride))
+      : resolveDefaultConfigPath(env);
+  const envResult = readEnvDefaultModel(env);
+  if (envResult.error) {
+    return makeConfigError(fallbackPath, envResult.error);
+  }
+  const envDefault = envResult.value;
+  return {
+    status: "ok",
+    configured: Boolean(envDefault),
+    config: {},
+    configPath: fallbackPath,
+    configPathLabel: formatConfigPathLabel(fallbackPath),
+    defaultModel: envDefault,
+    allowedModels: [],
+    routingInstructions: null,
+  };
+}
+
+/** Read user bridge configuration; throws fail-closed on any config error. */
 export function readBridgeConfig(
   stateDir?: string,
   env: NodeJS.ProcessEnv = process.env,
 ): BridgeUserConfig {
-  for (const candidate of resolveConfigCandidates(stateDir, env)) {
-    const parsed = readSingleConfigFile(candidate);
-    if (parsed !== null) {
-      return parsed;
-    }
+  const loaded = loadBridgeConfig(stateDir, env);
+  if (loaded.status === "error") {
+    throw new Error(
+      `invalid bridge config at ${loaded.configPathLabel}: ${redactSecrets(loaded.error, { replaceHome: true })}`,
+    );
   }
-  return {};
+  return loaded.config;
 }
 
-/** Resolve configured default model slug (`OPENCODE_OFFLOAD_DEFAULT_MODEL` > `config.json` > `null`). */
+/** Resolve configured default model slug (`OPENCODE_OFFLOAD_DEFAULT_MODEL` > `config.json` default_model > `allowed_models[0]` > `null`). */
 export function resolveConfiguredDefaultModel(
   stateDir?: string,
   env: NodeJS.ProcessEnv = process.env,
 ): string | null {
-  const fromEnv = env[DEFAULT_MODEL_ENV]?.trim();
-  if (fromEnv) {
-    return fromEnv;
-  }
-  const fromConfig = readBridgeConfig(stateDir, env).default_model?.trim();
-  return fromConfig || null;
+  const loaded = loadBridgeConfig(stateDir, env);
+  return loaded.status === "ok" ? loaded.defaultModel : null;
 }
 
 /** Atomically write user bridge configuration (`0600`, zero symlinks). */
 export function writeBridgeConfig(targetPath: string, config: BridgeUserConfig): string {
   const resolved = path.resolve(targetPath);
-  const parentDir = path.dirname(resolved);
-  fs.mkdirSync(parentDir, { recursive: true, mode: 0o700 });
   try {
-    const st = fs.lstatSync(resolved);
-    if (st.isSymbolicLink()) {
-      throw new Error(`Refusing to overwrite symlinked config file: ${resolved}`);
+    if (!config || typeof config !== "object" || Array.isArray(config)) {
+      throw new Error("config must be an object");
     }
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+    const unknownKeys = Object.keys(config).filter((key) => !ALLOWED_CONFIG_KEYS.has(key));
+    if (unknownKeys.length > 0) {
+      throw new Error(
+        `unknown top-level config key(s): ${unknownKeys
+          .map((key) => redactSecrets(JSON.stringify(key), { replaceHome: true }))
+          .join(", ")}`,
+      );
+    }
+    let allowedModels: string[] | undefined;
+    if (config.allowed_models !== undefined) {
+      if (!Array.isArray(config.allowed_models)) {
+        throw new Error("allowed_models must be an array of model slugs");
+      }
+      if (config.allowed_models.length === 0) {
+        throw new Error("allowed_models must be a non-empty array when specified");
+      }
+      if (config.allowed_models.length > MAX_ALLOWED_MODELS) {
+        throw new Error(
+          `allowed_models must be an array with between 1 and ${MAX_ALLOWED_MODELS} entries`,
+        );
+      }
+      const cleaned: string[] = [];
+      for (const entry of config.allowed_models) {
+        if (!isValidModelSlug(entry)) {
+          throw new Error(
+            `Invalid model slug in allowed_models: ${JSON.stringify(entry)}; expected provider/model[#variant]`,
+          );
+        }
+        cleaned.push(entry);
+      }
+      allowedModels = cleaned;
+    }
+    let defaultModel: string | undefined;
+    if (config.default_model !== undefined) {
+      if (!isValidModelSlug(config.default_model)) {
+        throw new Error(
+          `Invalid default_model slug: ${JSON.stringify(config.default_model)}; expected provider/model[#variant]`,
+        );
+      }
+      defaultModel = config.default_model;
+      if (allowedModels && !isModelAllowed(defaultModel, allowedModels)) {
+        throw new Error(
+          `default_model "${defaultModel}" is not permitted by allowed_models`,
+        );
+      }
+    }
+    let routingInstructions: string | undefined;
+    if (config.routing_instructions !== undefined) {
+      if (typeof config.routing_instructions !== "string") {
+        throw new Error("routing_instructions must be a string");
+      }
+      if (config.routing_instructions.length > MAX_ROUTING_INSTRUCTIONS_CHARS) {
+        throw new Error(
+          `routing_instructions exceeds ${MAX_ROUTING_INSTRUCTIONS_CHARS} characters`,
+        );
+      }
+      if (config.routing_instructions.trim().length > 0) {
+        routingInstructions = config.routing_instructions;
+      }
+    }
+    let updatedAt: string;
+    if (config.updated_at !== undefined) {
+      if (typeof config.updated_at !== "string") {
+        throw new Error("updated_at must be a valid ISO-8601 date string");
+      }
+      const trimmed = config.updated_at.trim();
+      if (!trimmed || Number.isNaN(Date.parse(trimmed))) {
+        throw new Error("updated_at must be a valid ISO-8601 date string");
+      }
+      updatedAt = trimmed;
+    } else {
+      updatedAt = new Date().toISOString();
+    }
+    const parentDir = path.dirname(resolved);
+    fs.mkdirSync(parentDir, { recursive: true, mode: 0o700 });
+    try {
+      const st = fs.lstatSync(resolved);
+      if (st.isSymbolicLink()) {
+        throw new Error(
+          `Refusing to overwrite symlinked config file: ${formatConfigPathLabel(resolved)}`,
+        );
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        throw err;
+      }
+    }
+    const payload: BridgeUserConfig = {
+      ...(allowedModels ? { allowed_models: allowedModels } : {}),
+      ...(defaultModel ? { default_model: defaultModel } : {}),
+      ...(routingInstructions !== undefined ? { routing_instructions: routingInstructions } : {}),
+      updated_at: updatedAt,
+    };
+    const tmpPath = `${resolved}.tmp.${process.pid}.${crypto.randomUUID()}`;
+    const fd = fs.openSync(
+      tmpPath,
+      fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY | (fs.constants.O_NOFOLLOW ?? 0),
+      0o600,
+    );
+    try {
+      fs.writeFileSync(fd, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+      try {
+        fs.fchmodSync(fd, 0o600);
+      } catch {
+        // ignore
+      }
+      try {
+        fs.fsyncSync(fd);
+      } catch {
+        // best effort
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+    try {
+      fs.renameSync(tmpPath, resolved);
+    } catch (err) {
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {
+        // ignore
+      }
       throw err;
     }
-  }
-  const payload: BridgeUserConfig = {
-    ...(config.default_model?.trim() ? { default_model: config.default_model.trim() } : {}),
-    ...(config.review_model?.trim() ? { review_model: config.review_model.trim() } : {}),
-    ...(Array.isArray(config.fallback_models) && config.fallback_models.length > 0
-      ? { fallback_models: [...new Set(config.fallback_models.map((s) => s.trim()).filter(Boolean))] }
-      : {}),
-    updated_at: config.updated_at ?? new Date().toISOString(),
-  };
-  const tmpPath = `${resolved}.tmp.${process.pid}.${crypto.randomUUID()}`;
-  const fd = fs.openSync(
-    tmpPath,
-    fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY | (fs.constants.O_NOFOLLOW ?? 0),
-    0o600,
-  );
-  try {
-    fs.writeFileSync(fd, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
     try {
-      fs.fchmodSync(fd, 0o600);
+      fs.chmodSync(resolved, 0o600);
     } catch {
       // ignore
     }
-    try {
-      fs.fsyncSync(fd);
-    } catch {
-      // best effort
-    }
-  } finally {
-    fs.closeSync(fd);
-  }
-  try {
-    fs.renameSync(tmpPath, resolved);
+    return resolved;
   } catch (err) {
-    try {
-      fs.unlinkSync(tmpPath);
-    } catch {
-      // ignore
-    }
-    throw err;
+    const message = err instanceof Error ? err.message : String(err);
+    throw new Error(sanitizeConfigErrorText(targetPath, message));
   }
-  try {
-    fs.chmodSync(resolved, 0o600);
-  } catch {
-    // ignore
-  }
-  return resolved;
 }

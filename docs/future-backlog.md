@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | **Purpose** | Capture high-value bridge capabilities intentionally deferred until a real use case or upstream host capability exists — preventing speculative overengineering and artificial verification |
-| **Baseline Shipped** | `v0.1.4` (global plugin install, self-contained zero-dep `dist/`, concurrent local multi-repo & non-git daemon isolation) |
+| **Baseline Shipped** | `v0.1.5` (global plugin install, self-contained zero-dep `dist/`, concurrent local multi-repo & non-git daemon isolation, scriptless policy-driven model configuration) |
 | **Operator Guide** | [README.md](../README.md) & [plugins/opencode-offload/README.md](../plugins/opencode-offload/README.md) |
 | **Binding Constraint** | Every future item must preserve the core ToS & security invariants (no Antigravity credential forwarding, no AGY-as-backend / `agy` spawns, no undocumented local host probing, loopback-only default, explicit human-reviewed landing) and keep the plugin strictly standalone |
 
